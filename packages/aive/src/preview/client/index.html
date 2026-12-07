@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>aive preview</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <strong class="brand">aive</strong>
+    <span id="project" class="muted"></span>
+    <span id="version" class="badge"></span>
+    <span id="change" class="change"></span>
+  </header>
+  <div id="banner" hidden></div>
+  <main>
+    <div id="stage" class="stage">
+      <video id="vid0" playsinline preload="auto"></video>
+      <video id="vid1" playsinline preload="auto"></video>
+    </div>
+    <div class="controls">
+      <button id="play" type="button" title="Play / pause (space)">Play</button>
+      <span id="time" class="time">0:00.000</span>
+      <span class="note">Preview of the source proxies. Audio-only tracks, transforms and effects are not played here.</span>
+    </div>
+    <section id="timeline" aria-label="Timeline">
+      <div class="tl-ruler"><div class="track-label"></div><div id="ruler" class="lane"></div></div>
+      <div id="lanes"></div>
+      <div id="scrub" title="Click or drag to seek; releasing records the cursor"><div id="cursor-mark"></div><div id="playhead"></div></div>
+    </section>
+    <p class="help muted">Space play/pause &middot; Left/Right one frame (Shift: one second) &middot; click the timeline or press <kbd>c</kbd> to record "here" for Claude</p>
+  </main>
+  <div id="toast" role="status"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

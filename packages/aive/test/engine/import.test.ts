@@ -265,3 +265,19 @@ test("import: a CFR MPEG-TS file is remuxed (stream copy) to MP4 and the remux i
   const { project: p2 } = await importMedia(join(dir, "mkv"), emptyProject(), [mkv], { proxies: false, proxyHeight: 144 });
   assert.equal(p2.media["m1"]!.normalized, undefined);
 });
+
+test("stored media paths: relative inside the project, absolute (forward slashes) outside it", async () => {
+  const proj = join(dir, "paths");
+  await mkdir(join(proj, "media"), { recursive: true });
+  const outsideFile = await makeTestVideo({ seconds: 1 });
+  const insideFile = join(proj, "media", "inside.mp4");
+  await copyFile(outsideFile, insideFile);
+  const { project } = await importMedia(proj, emptyProject(), [outsideFile], { proxies: false, proxyHeight: 144 });
+  const outside = project.media["m1"]!.path;
+  assert.ok(!outside.startsWith(".."), outside);
+  assert.equal(outside, outsideFile.split("\\").join("/"));
+  // A second, different file inside the project is stored relative.
+  await runFfmpeg(["-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=1", "-y", insideFile]);
+  const { project: p2 } = await importMedia(proj, emptyProject(), [insideFile], { proxies: false, proxyHeight: 144 });
+  assert.equal(p2.media["m1"]!.path, "media/inside.mp4");
+});

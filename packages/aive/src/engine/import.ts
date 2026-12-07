@@ -1,5 +1,5 @@
 import { access, copyFile, mkdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AiveError, isAiveError } from "../core/errors.ts";
 import { renameWithRetry } from "../core/fsutil.ts";
 import { projectPaths } from "../core/paths.ts";
@@ -70,9 +70,15 @@ export function cfrTargetRate(nominalFps: number | undefined, avgFps: number): s
   return nearestStandardRate(avgFps);
 }
 
-/** Path relative to the project folder with forward slashes (portable between OSes). */
+/**
+ * Path as stored in the project, always with forward slashes: relative for files inside the
+ * project folder (portable when the folder moves), absolute for files outside it (a chain of
+ * `../../..` would break as soon as the project moves and is hard to read).
+ */
 function toProjectPath(projectDir: string, abs: string): string {
-  return relative(projectDir, abs).split(sep).join("/");
+  const rel = relative(projectDir, abs);
+  const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  return (outside ? abs : rel).split(sep).join("/");
 }
 
 async function exists(file: string): Promise<boolean> {

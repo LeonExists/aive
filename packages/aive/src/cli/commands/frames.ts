@@ -1,7 +1,7 @@
 /** `aive frames <times|range@rate>`: pictures of the edited result, for checking work. */
 import path from "node:path";
 import { AiveError } from "../../core/errors.ts";
-import { formatTime, frameAt, parseRange, parseTime, timelineDuration } from "../../core/timeline.ts";
+import { formatTime, frameAt, frameCount, parseRange, parseTime, timelineDuration } from "../../core/timeline.ts";
 import { flag, numberOption, parseCommandArgs, stringOption } from "../args.ts";
 import { displayPath, plural, prepareProject, type CoreCommand } from "./shared.ts";
 
@@ -39,7 +39,12 @@ export const framesCommand: CoreCommand = {
     const { renderFrames } = await import("../../compositor/frames.ts");
     const rendered = await renderFrames(dir, project, times, { width, ...(outArg === undefined ? {} : { outDir: path.resolve(ctx.cwd, outArg) }) });
     const timeline = timelineDuration(project);
-    const frames = rendered.map((r) => ({ t: r.t, frame: frameAt(r.t, project.output.fps), path: r.path, beyondEnd: r.t >= timeline }));
+    // Same frame grid as the render: the output has frameCount(timeline) frames (the last clip edge rounds to a frame).
+    const totalFrames = frameCount(timeline, project.output.fps);
+    const frames = rendered.map((r) => {
+      const frame = frameAt(r.t, project.output.fps);
+      return { t: r.t, frame, path: r.path, beyondEnd: frame >= totalFrames };
+    });
     const lines = frames.map((f) => `${formatTime(f.t)}  frame ${f.frame}  ${displayPath(ctx, dir, f.path)}`);
     const beyond = frames.filter((f) => f.beyondEnd).length;
     if (beyond > 0) lines.push(`warning: ${plural(beyond, "frame")} past the end of the timeline (${formatTime(timeline)}); ${beyond === 1 ? "it shows" : "they show"} only the background.`);

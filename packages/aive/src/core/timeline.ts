@@ -152,6 +152,15 @@ export function snapToFrame(t: Seconds, fps: number): Seconds {
   return toFrame(t, fps) / fps;
 }
 
+/**
+ * The output frame on screen at time `t`: the frame whose interval [i/fps, (i+1)/fps) contains t.
+ * A tiny epsilon makes exact frame starts (e.g. 1/30) map to themselves despite float noise.
+ * This is the single rule used by `aive frames`, the preview cursor and the renderer.
+ */
+export function frameAt(t: Seconds, fps: number): number {
+  return Math.max(0, Math.floor(t * fps + 1e-4));
+}
+
 /** Output frames [first, end) covered by the clip. Empty (first === end) when shorter than half a frame. */
 export function clipFrames(rc: ResolvedClip, fps: number): { first: number; end: number } {
   return { first: toFrame(rc.start, fps), end: toFrame(rc.end, fps) };

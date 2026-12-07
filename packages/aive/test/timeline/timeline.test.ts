@@ -419,3 +419,14 @@ test("spans: invalid frame range throws RANGE_INVALID", () => {
     assert.throws(() => spans(p, 30, range), (e: unknown) => isAiveError(e) && e.code === "RANGE_INVALID" && e.hint.length > 0);
   }
 });
+
+test("frameAt maps a time to the frame on screen (floor, exact starts stay put)", async () => {
+  const { frameAt } = await import("../../src/core/timeline.ts");
+  assert.equal(frameAt(0, 30), 0);
+  assert.equal(frameAt(0.02, 30), 0);
+  assert.equal(frameAt(1 / 30, 30), 1);
+  assert.equal(frameAt(0.53, 24), 12);
+  for (const fps of [24, 25, 30, 60, 30000 / 1001]) {
+    for (let n = 0; n < 20000; n += 7) assert.equal(frameAt(n / fps, fps), n);
+  }
+});

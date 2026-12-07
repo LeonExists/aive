@@ -1,0 +1,9 @@
+# Project-local dev toolchain (Node, ffmpeg, caches, temp, test media) - see DEV-FOOTPRINT.md
+.dev/
+node_modules/
+.DS_Store
+*.log
+
+# Working dirs that tests or the tool itself may create inside the repo
+**/.aive/
+**/renders/

@@ -1,0 +1,21 @@
+{
+  "name": "aive-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "test": "node --test \"packages/*/test/**/*.test.ts\"",
+    "test:e2e": "node --test \"packages/*/test/**/*.e2e.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/semver": "7.8.0",
+    "typescript": "7.0.2"
+  }
+}

@@ -101,13 +101,20 @@ function flattenObj(obj: Record<string, unknown>, prefix = ""): Record<string, u
   return out;
 }
 
-/** Set a dotted key inside a nested object, creating intermediate objects as needed. */
+/** Set a dotted key inside a nested object, creating missing intermediates. Throws if an intermediate is not a plain object. */
 function deepSet(obj: Record<string, unknown>, key: string, value: unknown): void {
   const parts = key.split(".");
   let cur = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const p = parts[i]!;
-    if (cur[p] === null || typeof cur[p] !== "object" || Array.isArray(cur[p])) cur[p] = {};
+    const existing = cur[p];
+    if (existing === undefined) {
+      cur[p] = {};
+    } else if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
+      throw new AiveError("SETTINGS_FILE_INVALID",
+        `Cannot set "${key}": "${parts.slice(0, i + 1).join(".")}" is not an object in the settings file.`,
+        "Fix or delete the settings file.");
+    }
     cur = cur[p] as Record<string, unknown>;
   }
   cur[parts[parts.length - 1]!] = value;
@@ -175,30 +182,53 @@ function readSettingsFile(filePath: string, defMap: Map<string, SettingDef>): { 
   return { known, unk };
 }
 
-/** Atomic write: write to a sibling temp file then rename. Retries on Windows lock errors. */
+/** Atomic write: write then rename. Temp write is inside the try so ENOSPC cleans up. Waits between retries for Windows. */
 function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = path.join(path.dirname(filePath),
     `.settings.json.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
   for (let i = 0; i < 5; i++) {
-    try { fs.renameSync(tmp, filePath); return; }
-    catch (e) {
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, filePath);
+      return;
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* best-effort cleanup */ }
       const code = (e as NodeJS.ErrnoException).code ?? "";
-      if (i < 4 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) continue;
-      try { fs.unlinkSync(tmp); } catch { /* cleanup */ }
+      if (i < 4 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (i + 1));
+        continue;
+      }
       throw e;
     }
   }
 }
 
+const KEY_RE = /^[A-Za-z][\w-]*(\.[A-Za-z][\w-]*)*$/;
+
 function mergedDefs(extraDefs: readonly SettingDef[]): readonly SettingDef[] {
   if (!extraDefs.length) return CORE_SETTINGS;
   const seen = new Set<string>(CORE_SETTINGS.map((d) => d.key));
   for (const def of extraDefs) {
+    if (!KEY_RE.test(def.key)) throw new AiveError("SETTING_INVALID",
+      `Key "${def.key}" has an invalid shape.`,
+      "Keys must match ^[A-Za-z][\\w-]*(\\.[A-Za-z][\\w-]*)* (e.g. myplugin.myKey).");
     if (seen.has(def.key)) throw new AiveError("SETTING_DUPLICATE",
       `Duplicate setting key "${def.key}".`, "Plugin setting keys must not duplicate any existing key.");
+    for (const k of seen) {
+      if (k.startsWith(`${def.key}.`) || def.key.startsWith(`${k}.`))
+        throw new AiveError("SETTING_DUPLICATE",
+          `Key "${def.key}" is a dotted prefix of (or prefixed by) existing key "${k}".`,
+          "Setting keys must not be dotted prefixes of each other.");
+    }
     seen.add(def.key);
+    if (!matchesType(def.type, def.default)) throw new AiveError("SETTING_INVALID",
+      `Default for "${def.key}" has wrong type (expected ${def.type}).`,
+      "Fix the default in your plugin setting definition.");
+    if (def.type === "number" && typeof def.default === "number" && !Number.isFinite(def.default))
+      throw new AiveError("SETTING_INVALID",
+        `Default for "${def.key}" is not a finite number.`,
+        "Use a finite number as the default.");
     const msg = constraintMsg(def, def.default);
     if (msg) throw new AiveError("SETTING_INVALID",
       `Default for "${def.key}": ${msg}.`, "Fix the default in your plugin setting definition.");
@@ -253,9 +283,12 @@ export function coerceSetting(def: SettingDef, raw: unknown): unknown {
     } else if (typeof raw === "string") {
       if (raw.trim() === "") throw new AiveError("SETTING_INVALID",
         `Empty string is not valid for number setting "${def.key}".`, "Provide a numeric value.");
+      if (!/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(raw.trim())) throw new AiveError("SETTING_INVALID",
+        `"${raw}" is not a valid decimal number for "${def.key}".`,
+        "Use decimal notation (e.g. 42 or 3.14); hex, binary and underscored literals are not accepted.");
       const n = Number(raw);
       if (!Number.isFinite(n)) throw new AiveError("SETTING_INVALID",
-        `"${raw}" is not a valid number for "${def.key}".`, "Provide a numeric value.");
+        `"${raw}" is not a finite number for "${def.key}".`, "Provide a finite numeric value.");
       v = n;
     } else throw new AiveError("SETTING_INVALID",
       `Invalid number for "${def.key}".`, "Provide a numeric value.");

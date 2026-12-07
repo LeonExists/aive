@@ -516,6 +516,106 @@ test("extraDefs: default violating min → AiveError", () => {
   } finally { cleanup(); }
 });
 
+// ─── Follow-up 1: mergedDefs extra validation ─────────────────────────────────
+
+test("extraDefs: default of wrong type → AiveError", () => {
+  const { cleanup } = makeTmpHome();
+  try {
+    const extra = [{ key: "myplugin.foo", type: "number" as const, default: "not-a-number", explain: "." }];
+    assert.throws(() => loadSettings({ extraDefs: extra }),
+      (err: unknown) => { assert.ok(err instanceof AiveError); return true; });
+  } finally { cleanup(); }
+});
+
+test("extraDefs: Infinity default for number type → AiveError", () => {
+  const { cleanup } = makeTmpHome();
+  try {
+    const extra = [{ key: "myplugin.foo", type: "number" as const, default: Infinity, explain: "." }];
+    assert.throws(() => loadSettings({ extraDefs: extra }),
+      (err: unknown) => { assert.ok(err instanceof AiveError); return true; });
+  } finally { cleanup(); }
+});
+
+test("extraDefs: invalid key shapes → AiveError", () => {
+  const { cleanup } = makeTmpHome();
+  try {
+    for (const badKey of ["1badkey", ".start", "has space", "a..b", ""]) {
+      const extra = [{ key: badKey, type: "string" as const, default: "v", explain: "." }];
+      assert.throws(() => loadSettings({ extraDefs: extra }),
+        (err: unknown) => { assert.ok(err instanceof AiveError); return true; },
+        `should reject key: "${badKey}"`);
+    }
+  } finally { cleanup(); }
+});
+
+test("extraDefs: key is a dotted prefix of an existing key → AiveError", () => {
+  const { cleanup } = makeTmpHome();
+  try {
+    // "render" is a prefix of "render.encoder", "render.codec", etc.
+    const extra = [{ key: "render", type: "string" as const, default: "v", explain: "." }];
+    assert.throws(() => loadSettings({ extraDefs: extra }),
+      (err: unknown) => { assert.ok(err instanceof AiveError); return true; });
+  } finally { cleanup(); }
+});
+
+test("extraDefs: existing key is a prefix of new key → AiveError", () => {
+  const { cleanup } = makeTmpHome();
+  try {
+    // "render.encoder" is a prefix of hypothetical "render.encoder.sub"
+    const extra = [{ key: "render.encoder.sub", type: "string" as const, default: "v", explain: "." }];
+    assert.throws(() => loadSettings({ extraDefs: extra }),
+      (err: unknown) => { assert.ok(err instanceof AiveError); return true; });
+  } finally { cleanup(); }
+});
+
+// ─── Follow-up 2: deepSet on non-object intermediate ─────────────────────────
+
+test("setSetting: intermediate value is not an object → SETTINGS_FILE_INVALID", () => {
+  const { dir, cleanup } = makeTmpHome();
+  try {
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ render: 5 }));
+    assert.throws(() => setSetting("render.encoder", "cpu", { scope: "global" }),
+      (err: unknown) => {
+        assert.ok(err instanceof AiveError);
+        assert.equal(err.code, "SETTINGS_FILE_INVALID");
+        return true;
+      });
+  } finally { cleanup(); }
+});
+
+// ─── Follow-up 3: atomic write cleanup ───────────────────────────────────────
+
+test("setSetting: no temp file remains after successful write", () => {
+  const { dir, cleanup } = makeTmpHome();
+  try {
+    setSetting("render.encoder", "cpu", { scope: "global" });
+    const files = fs.readdirSync(dir);
+    const tempFiles = files.filter((f) => f.startsWith(".settings.json.tmp-"));
+    assert.equal(tempFiles.length, 0, "no temp files must remain after success");
+  } finally { cleanup(); }
+});
+
+// ─── Follow-up 4: decimal number parsing ─────────────────────────────────────
+
+test("coerceSetting: number rejects hex, binary and underscore notation", () => {
+  const def = CORE_SETTINGS.find((s) => s.key === "preview.proxyHeight")!;
+  for (const bad of ["0x10", "0b1", "0o7", "1_0"]) {
+    assert.throws(() => coerceSetting(def, bad),
+      (err: unknown) => {
+        assert.ok(err instanceof AiveError);
+        assert.equal(err.code, "SETTING_INVALID");
+        return true;
+      },
+      `should reject "${bad}"`);
+  }
+});
+
+test("coerceSetting: number accepts scientific notation", () => {
+  const def = CORE_SETTINGS.find((s) => s.key === "preview.proxyHeight")!; // min 144 max 2160
+  assert.equal(coerceSetting(def, "1e3"), 1000);
+  assert.equal(coerceSetting(def, "1.5e2"), 150);
+});
+
 // ─── Blocker: coerceNumber rejects Infinity/NaN/empty (issue 1) ──────────────
 
 test("coerceSetting: number rejects Infinity, -Infinity and NaN as number values", () => {

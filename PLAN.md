@@ -96,29 +96,29 @@ readCursor(projectDir): Promise<Cursor | null>
 Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models per CLAUDE.md, recorded in PROGRESS.md.
 
 ### Wave 1
-- [~] **T1 Toolchain + monorepo scaffold** · Sonnet 5.5
+- [x] **T1 Toolchain + monorepo scaffold** · Sonnet 5.5
   - Out: `.node-version`, `scripts/{dev-setup,dev-clean}.sh`, `scripts/env.sh`, `scripts/fetch-binaries.mjs`, `.gitignore`, `DEV-FOOTPRINT.md`, root `package.json` (workspaces, scripts), `tsconfig.json`, `packages/aive/package.json` (+ `bin`), `packages/claude-plugin/package.json`, `packages/aive/test/helpers/media.ts` (tiny test-media generator).
   - Done when: fresh clone → `scripts/dev-setup.sh` installs Node + ffmpeg/ffprobe into `.dev/` and runs `npm ci`; `source scripts/env.sh && npm test && npm run typecheck` pass; nothing is written outside the project (npm cache, temp); `scripts/dev-clean.sh` removes it all.
 
 ### Wave 2 (parallel)
-- [ ] **T2 Schema, validator, migrations, project I/O** · Sonnet 5.5 · deps T1
+- [x] **T2 Schema, validator, migrations, project I/O** · Sonnet 5.5 · deps T1
   - Out: `src/core/{project,validate,migrate}.ts`, `src/core/schema/project.schema.json`, tests.
   - Done when: valid example from SPEC §3.2 passes; each error class (schema, unknown media ref, `out<=in`, out beyond media duration, overlapping clips on a track, duplicate ids, unknown plugin, plugin-schema error) gives an Issue with path/problem/fix; tests pass.
-- [ ] **T3 Timeline model** · Sonnet 5.5 · deps T1
+- [x] **T3 Timeline model** · Sonnet 5.5 · deps T1
   - Out: `src/core/timeline.ts`, tests. Done when: all functions above unit-tested incl. edge cases (gaps, layering, frame snapping, half-open ranges).
-- [ ] **T4 Paths + settings** · Sonnet 4.6 · deps T1
+- [x] **T4 Paths + settings** · Sonnet 4.6 · deps T1
   - Out: `src/core/{paths,settings}.ts`, tests. Done when: default/global/project precedence, type coercion from strings, explain with source, unknown key error with hint, plugin `extraDefs` all tested.
-- [ ] **T6 ffmpeg engine + import** · Sonnet 5.5 · deps T1
+- [x] **T6 ffmpeg engine + import** · Sonnet 5.5 · deps T1
   - Out: `src/engine/{ffmpeg,probe,fingerprint,encoders,import}.ts`, tests. Done when: probe of generated media; VFR detected and normalised to CFR; proxy generated at configured height; VideoToolbox detected on this Mac with CPU fallback; tests pass.
-- [ ] **T9 Versions, changelog, project scaffold** · Sonnet 5.5 · deps T1
+- [x] **T9 Versions, changelog, project scaffold** · Sonnet 5.5 · deps T1
   - Out: `src/core/{versions,changelog,scaffold}.ts`, tests. Done when: save (dedup unchanged), list, undo (non-destructive), changelog append/read, `newProject` creates SPEC §3.8 layout; tests pass.
 
 ### Wave 3
-- [ ] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
+- [~] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
   - Out: `src/plugins/host.ts`, tests with fixture plugins. Done when: discovery (built-in + user dir), core semver check with a clear reason, enable/disable via `plugins.enabled`, disabled plugins register nothing, plugin schema + settings loaded.
-- [ ] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
+- [~] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
   - Out: `src/compositor/{reader,composite,png,frames}.ts`, tests. Done when: frame at time t matches source frame at mapped source time; layering/opacity/offset/fit tested on synthetic buffers; PNGs deterministic (same bytes twice).
-- [ ] **T13 CI, Windows first** · Sonnet 4.6 · deps T1
+- [x] **T13 CI, Windows first** · Sonnet 4.6 · deps T1
   - Out: `.github/workflows/ci.yml`, Windows/Linux entries in `scripts/fetch-binaries.mjs`. Done when: workflow runs typecheck + tests on windows-latest, macos-latest, ubuntu-latest.
 
 ### Wave 4 (parallel)

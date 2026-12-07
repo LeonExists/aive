@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-Phase 1 in progress. Current wave: 1 (T1 toolchain).
+Phase 1 in progress. Waves 1–2 done; wave 3 (T5 plugin host, T7 compositor) running.
 
 ## How to resume
 
@@ -16,11 +16,13 @@ Phase 1 in progress. Current wave: 1 (T1 toolchain).
 | Task | Worker model | Reviewer model | Result |
 |---|---|---|---|
 | T1 Toolchain + scaffold | Sonnet 5.5 | Sonnet 5.5 | review PASS, 4 should-fix applied |
-| T2 Schema/validator/migrate/project I/O | Sonnet 5.5 (worker-sonnet55) | | in progress |
-| T3 Timeline model | Sonnet 5.5 (worker-sonnet55) | | in progress |
-| T4 Paths + settings | Sonnet 4.6 (worker-sonnet46) | | in progress |
-| T6 ffmpeg engine + import | Sonnet 5.5 (worker-sonnet55) | | in progress |
-| T9 Versions/changelog/scaffold | Sonnet 5.5 (worker-sonnet55) | | in progress |
+| T2 Schema/validator/migrate/project I/O | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL → fixed (JSON line/col, prototype keys, plugin schema drafts), committed |
+| T4 Paths + settings | Sonnet 4.6 (worker-sonnet46) | Sonnet 5.5 (reviewer-sonnet55) | FAIL → fixed (Infinity/NaN, file constraints, slimmed 676→373 lines), committed; re-review running |
+| T6 ffmpeg engine + import | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes applied, committed |
+| T9 Versions/changelog/scaffold | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (index-loss data safety, editor-like undo), committed |
+| T13 CI (Windows first) | Sonnet 4.6 (worker-sonnet46) | orchestrator + first CI run | committed |
+| T5 Plugin host | Sonnet 5.5 (worker-sonnet55) | | in progress |
+| T7 Compositor v0 + frames | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 + sol 6.2 planned | in progress |
 
 ## How subagents get their model
 
@@ -35,3 +37,10 @@ Phase 1 in progress. Current wave: 1 (T1 toolchain).
 - **Probed media metadata** is stored in the project file as `media.<id>.info` (read-only by convention) so Claude can see durations.
 - **Track order:** video tracks composite in array order, first = bottom.
 - **Clip audio:** a clip on a video track also plays its media's audio (unless `muted`), so cuts keep picture and sound together.
+- **Undo semantics:** undo twice = back two edits (versions carry `restored`); undo never deletes history; unsaved manual edits are saved before an undo.
+- **Import references media in place** by default (3-hour sources are huge); `--copy` copies into `media/`. Media paths stored relative with forward slashes.
+- **VFR normalisation** targets the nominal frame rate when it is standard, else the nearest standard rate to the average; it is a full-resolution software re-encode (slow for long 4K sources).
+- **Core version** for plugin compatibility is `CORE_VERSION = "1.0.0"`, separate from the npm package version (0.1.0).
+- **Validator** treats a missing `out` with unknown media duration as a warning (run `aive import`), gaps on video tracks as warnings, overlaps as errors.
+- **Settings files** are nested JSON; invalid values in a file fail loudly naming file and key; `aive settings set/unset` still work to repair them.
+- **CI** (GitHub Actions) is where Windows is tested, since the dev machine is a Mac. Linux CI uses a BtbN autobuild tag; those assets may be pruned upstream eventually — re-pin if the download 404s.

@@ -1,0 +1,9 @@
+{
+  "name": "cut",
+  "version": "1.0.0",
+  "core": "^1.0.0",
+  "description": "Trim, split, delete ranges, reorder, rough cut.",
+  "settings": "settings.json",
+  "skills": ["skills/cut"],
+  "hooks": ["cli", "validate"]
+}

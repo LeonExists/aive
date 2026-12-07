@@ -1,0 +1,16 @@
+[
+  {
+    "key": "minClipFrames",
+    "type": "number",
+    "default": 3,
+    "min": 1,
+    "integer": true,
+    "explain": "Clips shorter than this many frames are flagged as flash frames"
+  },
+  {
+    "key": "ripple",
+    "type": "boolean",
+    "default": true,
+    "explain": "Close the gap after trimming or deleting, like a ripple edit"
+  }
+]

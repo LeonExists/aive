@@ -37,6 +37,52 @@ const PLATFORMS = {
       },
     ],
   },
+
+  // Source: GyanD/codexffmpeg v9.1 (tagged release — immutable URL)
+  //   https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+  //   essentials_build: GPL v3, static, includes libx264 (verified via README.txt inside zip).
+  //   Both ffmpeg.exe and ffprobe.exe live in ffmpeg-9.1-essentials_build/bin/ inside the zip.
+  //   The same zip is listed for both entries; findFile locates each .exe independently.
+  "win32-x64": {
+    version: "9.1",
+    files: [
+      {
+        exe: "ffmpeg",
+        archive: "ffmpeg-9.1-win32-x64.zip",
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        sha256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+      },
+      {
+        exe: "ffprobe",
+        archive: "ffmpeg-9.1-win32-x64.zip",
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        sha256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+      },
+    ],
+  },
+
+  // Source: BtbN/FFmpeg-Builds autobuild-2026-12-07-13-42 (tagged release — immutable URL)
+  //   https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-12-07-13-42
+  //   GPL static build (n9.1-12-g79619c55e3); includes libx264 (GPL guarantees it).
+  //   Both ffmpeg and ffprobe live in ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1/bin/ inside the tar.xz.
+  //   tar -xf works on Linux runners (libarchive handles .tar.xz natively).
+  "linux-x64": {
+    version: "9.1",
+    files: [
+      {
+        exe: "ffmpeg",
+        archive: "ffmpeg-n9.1-linux-x64.tar.xz",
+        url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz",
+        sha256: "1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11",
+      },
+      {
+        exe: "ffprobe",
+        archive: "ffmpeg-n9.1-linux-x64.tar.xz",
+        url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz",
+        sha256: "1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11",
+      },
+    ],
+  },
 };
 
 const key = `${process.platform}-${process.arch}`;

@@ -32,10 +32,12 @@ esac
 NODE_ARCHIVE="node-v${NODE_VERSION}-${NODE_PLATFORM}.tar.gz"
 
 # Fail early (before downloading Node) if there is no pinned ffmpeg build for this platform.
+# Windows devs: use CI or WSL — the native Windows toolchain is not supported for local dev.
 case "$NODE_PLATFORM" in
-  darwin-arm64) ;;
+  darwin-arm64|linux-x64) ;;
   *)
-    echo "No pinned ffmpeg/ffprobe build for ${NODE_PLATFORM} yet (only darwin-arm64 for now; task T13 adds Windows/Linux)." >&2
+    echo "No pinned ffmpeg/ffprobe build for ${NODE_PLATFORM} yet." >&2
+    echo "Windows devs: use CI (see .github/workflows/ci.yml) or WSL for local development." >&2
     echo "Add an entry to PLATFORMS in scripts/fetch-binaries.mjs and to the case above in scripts/dev-setup.sh." >&2
     exit 1 ;;
 esac

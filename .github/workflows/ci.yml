@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      # Cache pinned ffmpeg/ffprobe binaries; key on PLATFORMS table so a bump triggers re-fetch.
+      - uses: actions/cache@v4
+        with:
+          path: .dev/bin
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs') }}
+
+      - name: Fetch binaries
+        run: node scripts/fetch-binaries.mjs
+
+      # Set AIVE_* env vars and point temp dirs into the workspace for all later steps.
+      - name: Set environment
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.dev/tmp"
+          {
+            echo "AIVE_DEV_ROOT=$GITHUB_WORKSPACE"
+            echo "AIVE_HOME=$GITHUB_WORKSPACE/.dev/aive-home"
+            echo "TMPDIR=$GITHUB_WORKSPACE/.dev/tmp"
+            echo "TEMP=$GITHUB_WORKSPACE/.dev/tmp"
+            echo "TMP=$GITHUB_WORKSPACE/.dev/tmp"
+            if [[ "$RUNNER_OS" == "Windows" ]]; then
+              echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg.exe"
+              echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe.exe"
+            else
+              echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg"
+              echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe"
+            fi
+          } >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

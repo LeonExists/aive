@@ -188,9 +188,7 @@ describe("Phase 1 acceptance: trim and reorder a 3-hour source, render, look at 
     assert.ok(Math.abs(Number(probe.format.duration) - videoDur) <= 0.05, `container ${probe.format.duration} s`);
   });
 
-  // KNOWN BUG (todo): the render command passes -color_primaries/-color_trc, which this ffmpeg build ignores for the
-  // encoder, so only the matrix (colorspace) ends up in the file. `setparams=...` in the filter chain fixes it.
-  it("4b. the output also carries bt709 transfer and primaries tags", { todo: "renderer writes only colorspace=bt709; transfer/primaries stay unknown (see report)" }, () => {
+  it("4b. the output also carries bt709 transfer and primaries tags", () => {
     assert.deepEqual(videoTags, { transfer: "bt709", primaries: "bt709" });
   });
 

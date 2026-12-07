@@ -156,16 +156,12 @@ describe("cli flow", () => {
     assert.equal(doc.error.details.checks.find((c) => c.name === "ffmpeg")?.ok, false);
   });
 
-  it("render: a clear NOT_IMPLEMENTED until the render module exists, otherwise a video file", async () => {
+  it("render writes a video file", async () => {
     const r = await cli(["render", "--json"]);
-    const doc = JSON.parse(r.stdout) as { ok: boolean; error?: { code: string }; data?: { output: string } };
-    if (doc.ok) {
-      assert.equal(r.code, 0);
-      await stat(doc.data!.output);
-    } else {
-      assert.equal(r.code, 1);
-      assert.equal(doc.error!.code, "NOT_IMPLEMENTED");
-    }
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const data = jsonData(r) as { output: string; frames: number };
+    assert.equal(data.frames, 60);
+    await stat(data.output);
     assert.equal((await cli(["render", "--encoder", "magic"])).code, 1);
     assert.equal((await cli(["render", "--range", "5-1"])).code, 1);
   });

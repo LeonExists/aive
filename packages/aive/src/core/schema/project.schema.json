@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aive.dev/schema/project-1.0.json",
+  "title": "aive project",
+  "description": "project.aive.json, schema version 1.0. Mirrors packages/aive/src/core/types.ts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["aive", "output", "media", "tracks"],
+  "properties": {
+    "aive": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "a schema version like \"1.0\""
+    },
+    "output": { "$ref": "#/$defs/output" },
+    "media": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/mediaRef" }
+    },
+    "tracks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/track" }
+    },
+    "captions": { "$ref": "#/$defs/pluginBlock" }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+      "description": "an id made of letters, digits, '_' or '-', starting with a letter"
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "pluginBlock": {
+      "type": "object",
+      "required": ["plugin"],
+      "properties": {
+        "plugin": { "type": "string", "minLength": 1 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "fps"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 16 },
+        "height": { "type": "integer", "minimum": 16 },
+        "fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 240 },
+        "preset": { "type": "string", "minLength": 1 },
+        "background": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "a colour written as #RRGGBB, e.g. \"#000000\""
+        }
+      }
+    },
+    "mediaRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "proxy": { "type": "string", "minLength": 1 },
+        "normalized": { "type": "string", "minLength": 1 },
+        "info": { "$ref": "#/$defs/mediaInfo" }
+      }
+    },
+    "mediaInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration", "hasVideo", "hasAudio", "fingerprint"],
+      "properties": {
+        "duration": { "$ref": "#/$defs/seconds" },
+        "hasVideo": { "type": "boolean" },
+        "hasAudio": { "type": "boolean" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "vfr": { "type": "boolean" },
+        "videoCodec": { "type": "string" },
+        "audioCodec": { "type": "string" },
+        "sampleRate": { "type": "number", "exclusiveMinimum": 0 },
+        "channels": { "type": "integer", "minimum": 1 },
+        "rotation": { "type": "number" },
+        "fingerprint": { "type": "string", "minLength": 1 }
+      }
+    },
+    "track": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["video", "audio", "graphics"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "video" } }, "required": ["kind"] },
+          "then": { "$ref": "#/$defs/clipTrack" }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "audio" } }, "required": ["kind"] },
+          "then": { "$ref": "#/$defs/clipTrack" }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "graphics" } }, "required": ["kind"] },
+          "then": { "$ref": "#/$defs/graphicsTrack" }
+        }
+      ]
+    },
+    "clipTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "clips"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["video", "audio"] },
+        "muted": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "clips": { "type": "array", "items": { "$ref": "#/$defs/clip" } }
+      }
+    },
+    "graphicsTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "items"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "graphics" },
+        "muted": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/graphicsItem" } }
+      }
+    },
+    "clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "media", "at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "media": { "$ref": "#/$defs/id" },
+        "in": { "$ref": "#/$defs/seconds" },
+        "out": { "$ref": "#/$defs/seconds" },
+        "at": { "$ref": "#/$defs/seconds" },
+        "volume": { "type": "number", "minimum": 0 },
+        "muted": { "type": "boolean" },
+        "transform": { "$ref": "#/$defs/transform" },
+        "effects": { "type": "array", "items": { "$ref": "#/$defs/pluginBlock" } },
+        "duck": { "type": ["string", "number"] }
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fit": { "enum": ["contain", "cover", "stretch"] },
+        "scale": { "type": "number", "exclusiveMinimum": 0 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "graphicsItem": {
+      "type": "object",
+      "required": ["id", "plugin", "at", "dur"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "plugin": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "#/$defs/seconds" },
+        "dur": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  }
+}

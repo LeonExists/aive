@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-Phase 1 in progress. Waves 1–2 done; wave 3 (T5 plugin host, T7 compositor) running.
+Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. Running: T7 redo (Opus), T12 fixes, T11 CLI. Next: T8 render, T14 acceptance, phase review.
 
 ## How to resume
 
@@ -21,8 +21,11 @@ Phase 1 in progress. Waves 1–2 done; wave 3 (T5 plugin host, T7 compositor) ru
 | T6 ffmpeg engine + import | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes applied, committed |
 | T9 Versions/changelog/scaffold | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (index-loss data safety, editor-like undo), committed |
 | T13 CI (Windows first) | Sonnet 4.6 (worker-sonnet46) | orchestrator + first CI run | committed |
-| T5 Plugin host | Sonnet 5.5 (worker-sonnet55) | | in progress |
-| T7 Compositor v0 + frames | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 + sol 6.2 planned | in progress |
+| T5 Plugin host | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (split into 3 files, import timeout), committed |
+| T7 Compositor v0 + frames | Sonnet 5.5 → **escalated to Opus 5.5** | Sonnet 5.5 + sol 6.2 (second opinion) | both FAIL (frame selection design: random access ≠ sequential, long-frame sources, fps drift, alpha) → redo by Opus in progress |
+| T10 cut plugin | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (no-ripple overlap guard, fuzz vs validator), committed |
+| T12 Preview server | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL (cut preload, end-of-timeline, cursor frame rule) → fixing |
+| T11 CLI | Sonnet 5.5 (worker-sonnet55) | | in progress |
 
 ## How subagents get their model
 
@@ -44,3 +47,6 @@ Phase 1 in progress. Waves 1–2 done; wave 3 (T5 plugin host, T7 compositor) ru
 - **Validator** treats a missing `out` with unknown media duration as a warning (run `aive import`), gaps on video tracks as warnings, overlaps as errors.
 - **Settings files** are nested JSON; invalid values in a file fail loudly naming file and key; `aive settings set/unset` still work to repair them.
 - **CI** (GitHub Actions) is where Windows is tested, since the dev machine is a Mac. Linux CI uses a BtbN autobuild tag; those assets may be pruned upstream eventually — re-pin if the download 404s.
+- **One frame rule:** `frameAt(t, fps)` in timeline.ts (floor) decides which frame a timestamp means for `aive frames`, the preview cursor and the renderer. Clip edges snap to the nearest frame.
+- **Preview v1** plays only the topmost video clip with its own audio; audio-only tracks are silent in the preview (music arrives in Phase 3). Plain ES modules, no build, no framework.
+- **The project file is trusted input:** media paths may be absolute or `../`; the preview only serves files the project references, and Host/Origin guards block cross-site reads.

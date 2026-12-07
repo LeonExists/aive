@@ -83,8 +83,11 @@ appendChangelog(dir, entry: { version; what; why? }): Promise<void>; lastChangel
 newProject(parentDir, name, opts?: { width; height; fps }): Promise<string>
 
 // src/plugins/host.ts (T5)
-loadPlugins(opts: { builtinDir; userDir; settings: Settings; coreVersion }): Promise<PluginHost>
-interface PluginHost { plugins: PluginStatus[]; validators(): PluginValidator[]; commands(): CliCommand[]; settingDefs(): SettingDef[] }
+loadPlugins(opts?: { builtinDir?; userDir?; enabled?: readonly string[]; coreVersion?; projectDir?; reservedCommands? }): Promise<PluginHost>
+  // reads plugins.enabled itself (core settings, no extraDefs); afterwards load full settings with
+  // loadSettings({ projectDir, extraDefs: host.settingDefs() })
+interface PluginHost { plugins: PluginStatus[]; get(name); validators(): PluginValidator[]; commands(): CliCommand[]; settingDefs(): SettingDef[]; skills(); context(): PluginContext }
+enablePlugin(name, { scope, projectDir? }); disablePlugin(name, …); addPlugin(sourceDir)
 
 // src/preview/* (T12)
 startPreview(projectDir, opts: { port?; open?: boolean }): Promise<{ url; close() }>
@@ -114,7 +117,7 @@ Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models
   - Out: `src/core/{versions,changelog,scaffold}.ts`, tests. Done when: save (dedup unchanged), list, undo (non-destructive), changelog append/read, `newProject` creates SPEC §3.8 layout; tests pass.
 
 ### Wave 3
-- [~] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
+- [x] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
   - Out: `src/plugins/host.ts`, tests with fixture plugins. Done when: discovery (built-in + user dir), core semver check with a clear reason, enable/disable via `plugins.enabled`, disabled plugins register nothing, plugin schema + settings loaded.
 - [~] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
   - Out: `src/compositor/{reader,composite,png,frames}.ts`, tests. Done when: frame at time t matches source frame at mapped source time; layering/opacity/offset/fit tested on synthetic buffers; PNGs deterministic (same bytes twice).
@@ -124,13 +127,13 @@ Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models
 ### Wave 4 (parallel)
 - [ ] **T8 Render pipeline** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T7
   - Out: `src/render/{render,segments,audio}.ts`, tests. Done when: trimmed + reordered render has correct duration (±1 frame) and content; audio follows cuts; resumable (second run reuses segments); `--range` works; GPU encoder used when available.
-- [ ] **T10 cut plugin** · Sonnet 5.5 · deps T3, T5, T9
+- [x] **T10 cut plugin** · Sonnet 5.5 · deps T3, T5, T9
   - Out: `plugins/cut/{aive-plugin.json,schema.json,settings.json,index.ts,ops.ts}`, `plugins/cut/skills/cut/SKILL.md`, tests. Done when: trim, split, delete range (ripple), move/reorder, rough cut, pack are pure + tested; CLI subcommands save a version and changelog entry.
-- [ ] **T12 Preview server** · Sonnet 5.5 · deps T3, T9
+- [~] **T12 Preview server** · Sonnet 5.5 · deps T3, T9
   - Out: `src/preview/{server,cursor}.ts`, `src/preview/client/{index.html,app.js,style.css}`, tests. Done when: serves client + project API + media with Range; SSE reload on project/md change; timeline click writes `.aive/cursor.json`; shows version + last changelog entry.
 
 ### Wave 5
-- [ ] **T11 CLI** · Sonnet 5.5 · deps all above
+- [~] **T11 CLI** · Sonnet 5.5 · deps all above
   - Out: `src/cli/{main,args,output}.ts`, `src/cli/commands/*.ts`, `bin/aive.mjs`, tests. Commands: new, import, validate, save, history, undo, render, frames, preview, cursor, settings get|set|explain|list, plugins list|enable|disable, doctor, help; plugin commands. All with `--json`.
 
 ### Wave 6

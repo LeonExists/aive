@@ -6,7 +6,9 @@
  *   - long-3h.mp4     3-hour clip for acceptance tests
  *
  * Both are H.264 CFR 640×360 30 fps, AAC 64k mono 48 kHz.
- * Picture: ffmpeg testsrc (draws a running frame counter so cuts are visible).
+ * Picture: ffmpeg testsrc (draws a running seconds counter) plus a binary frame-index strip along the top:
+ *          20 blocks of 32x24 px, most significant bit on the left, white = 1, black = 0, so any decoded
+ *          frame says exactly which source frame it is (index = round(t * 30)); read it at block centres.
  * Audio:   tone at 300 + 50·floor(t/600) Hz — pitch steps every 10 minutes.
  *
  * Usage:
@@ -16,7 +18,7 @@
  *   AIVE_FFMPEG   path to ffmpeg binary (set by env.sh)
  *   AIVE_FFPROBE  path to ffprobe binary (set by env.sh)
  *
- * --force: regenerate even if the files already exist with the right duration.
+ * --force: regenerate even if the files already exist with the right duration and fixture version.
  *
  * Plain ESM, no npm dependencies.
  */
@@ -32,6 +34,21 @@ const FIXTURES_DIR = join(ROOT, ".dev", "fixtures");
 const FFMPEG = process.env.AIVE_FFMPEG ?? "ffmpeg";
 const FFPROBE = process.env.AIVE_FFPROBE ?? "ffprobe";
 const FORCE = process.argv.includes("--force");
+
+/** Bumped when the fixture content changes; stored in the MP4 comment tag so old files regenerate. */
+const FIXTURE_VERSION = "aive-fixture-v2-frame-id-strip";
+/** Number of bits in the frame-index strip (2^20 frames = 9.7 h at 30 fps). */
+const ID_BITS = 20;
+
+/** ffmpeg filter chain: black strip, then one drawbox per bit that is white on frames where the bit of `n` is set. */
+function frameIdFilter() {
+  const blockW = 640 / ID_BITS;
+  const boxes = Array.from({ length: ID_BITS }, (_, i) => {
+    const bit = ID_BITS - 1 - i; // left block = most significant bit
+    return `drawbox=x=${i * blockW}:y=0:w=${blockW}:h=24:color=white:t=fill:enable='bitand(n,${2 ** bit})'`;
+  });
+  return [`drawbox=x=0:y=0:w=640:h=24:color=black:t=fill`, ...boxes].join(",");
+}
 
 /** Runs a command with an args array; resolves with { code, stdout, stderr }. */
 function run(cmd, args, onStderr) {
@@ -52,10 +69,10 @@ function run(cmd, args, onStderr) {
 }
 
 /**
- * Returns the duration of a video file in seconds via ffprobe,
- * or null if the file does not exist or cannot be probed.
+ * Returns `{ duration, version }` of a fixture file via ffprobe (duration in seconds, version from the
+ * comment tag), or null if the file does not exist or cannot be probed.
  */
-async function probeDuration(filePath) {
+async function probeFixture(filePath) {
   try {
     await stat(filePath);
   } catch {
@@ -73,7 +90,7 @@ async function probeDuration(filePath) {
   try {
     const j = JSON.parse(r.stdout);
     const d = parseFloat(j?.format?.duration ?? "");
-    return isNaN(d) ? null : d;
+    return isNaN(d) ? null : { duration: d, version: j?.format?.tags?.comment ?? "" };
   } catch {
     return null;
   }
@@ -105,9 +122,9 @@ function fmtDuration(secs) {
  * (within 1 second), unless FORCE is true.
  */
 async function makeFixture(label, outPath, durationSecs) {
-  const existing = await probeDuration(outPath);
-  if (!FORCE && existing !== null && Math.abs(existing - durationSecs) < 1) {
-    console.log(`[fixtures] ${label}: already exists (${fmtDuration(existing)}), skipping.`);
+  const existing = await probeFixture(outPath);
+  if (!FORCE && existing !== null && Math.abs(existing.duration - durationSecs) < 1 && existing.version === FIXTURE_VERSION) {
+    console.log(`[fixtures] ${label}: already exists (${fmtDuration(existing.duration)}), skipping.`);
     return;
   }
   if (FORCE && existing !== null) {
@@ -140,6 +157,11 @@ async function makeFixture(label, outPath, durationSecs) {
     "lavfi",
     "-i",
     `aevalsrc=${audioExpr}:s=48000:c=mono:d=${durationSecs}`,
+    // Frame-index strip along the top
+    "-vf",
+    frameIdFilter(),
+    "-metadata",
+    `comment=${FIXTURE_VERSION}`,
     // Video codec
     "-c:v",
     "libx264",

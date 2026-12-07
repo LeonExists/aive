@@ -222,6 +222,9 @@ function mergedDefs(extraDefs: readonly SettingDef[]): readonly SettingDef[] {
           "Setting keys must not be dotted prefixes of each other.");
     }
     seen.add(def.key);
+    if (!["string", "number", "boolean", "string[]"].includes(def.type)) throw new AiveError("SETTING_INVALID",
+      `Setting "${def.key}" has unknown type "${String(def.type)}".`,
+      "Use one of: string, number, boolean, string[].");
     if (!matchesType(def.type, def.default)) throw new AiveError("SETTING_INVALID",
       `Default for "${def.key}" has wrong type (expected ${def.type}).`,
       "Fix the default in your plugin setting definition.");
@@ -234,6 +237,14 @@ function mergedDefs(extraDefs: readonly SettingDef[]): readonly SettingDef[] {
       `Default for "${def.key}": ${msg}.`, "Fix the default in your plugin setting definition.");
   }
   return [...CORE_SETTINGS, ...extraDefs];
+}
+
+/**
+ * Validates plugin setting definitions (key shape, duplicates and prefix clashes with core keys
+ * and each other, type, default against enum/min/max). Throws `AiveError` on the first problem.
+ */
+export function checkSettingDefs(defs: readonly SettingDef[]): void {
+  mergedDefs(defs);
 }
 
 function requireDef(key: string, defMap: Map<string, SettingDef>): SettingDef {

@@ -95,7 +95,7 @@ describe("cli flow", () => {
       assert.equal(png.readUInt32BE(16), 160, "width");
     }
     const text = (await cli(["frames", "0:00.5,1.5", "--width", "160"])).stdout.trim().split("\n");
-    assert.match(text[0]!, /^0:00\.500 {2}frame 15 {2}\.aive[\\/]frames[\\/]frame-\d+\.png$/);
+    assert.match(text[0]!, /^0:00\.500 {2}frame 15 {2}\.aive[\\/]frames[\\/]frame-\d{9}-f\d{7}\.png$/);
     assert.equal(text.length, 2);
 
     const past = jsonData(await cli(["frames", "0.5,5", "--width", "64", "--json"])) as { timeline: number; frames: { beyondEnd: boolean }[] };

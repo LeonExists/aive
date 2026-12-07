@@ -8,6 +8,8 @@
  *    snap with `Math.round(t * fps)` (after quantising to whole milliseconds, so float noise like
  *    0.35 + 0.1 never moves an edge by a frame), so a clip covers frames [toFrame(start), toFrame(end)).
  *
+ * All frame maths use `canonicalFps(fps).value`, so 29.97 and 30000/1001 are the same rate.
+ *
  * Graphics tracks are not part of `spans` / `activeAt`: the graphics plugin handles them later
  * (they only count toward `timelineDuration`).
  */
@@ -132,9 +134,56 @@ export function sourceTime(rc: ResolvedClip, t: Seconds): Seconds {
 // ---------------------------------------------------------------------------
 // Frames
 
+/** A frame rate as an exact fraction plus the float every frame computation uses. */
+export interface Fps {
+  num: number;
+  den: number;
+  /** `num / den`: the one float value of this rate used by all timeline maths. */
+  value: number;
+}
+
+/** NTSC base rates n: n·1000/1001 frames per second. */
+const NTSC_BASES = [24, 30, 48, 60, 120] as const;
+const fpsCache = new Map<number, Fps>();
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/**
+ * The canonical form of a frame rate: NTSC rates (23.976, 29.97, 47.952, 59.94, 119.88 within
+ * ±0.002, or their exact n·1000/1001 floats) become n·1000/1001; integers n/1; anything else
+ * round(fps·1000)/1000 (reduced). The project's `fps: 29.97` and the decoder's 30000/1001 thus agree.
+ * @throws AiveError FPS_INVALID for non-finite or non-positive rates.
+ */
+export function canonicalFps(fps: number): Fps {
+  const hit = fpsCache.get(fps);
+  if (hit) return hit;
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new AiveError("FPS_INVALID", `Frame rate must be a number above 0, got ${fps}.`, "Set output.fps to a rate such as 25, 29.97 or 30.", { fps });
+  }
+  let num: number;
+  let den: number;
+  const ntsc = NTSC_BASES.find((n) => Math.abs(fps - (n * 1000) / 1001) <= 0.002);
+  if (ntsc !== undefined) [num, den] = [ntsc * 1000, 1001];
+  else if (Number.isInteger(fps)) [num, den] = [fps, 1];
+  else {
+    num = Math.max(1, Math.round(fps * 1000));
+    const g = gcd(num, 1000);
+    [num, den] = [num / g, 1000 / g];
+  }
+  const result: Fps = { num, den, value: num / den };
+  if (fpsCache.size < 1000) fpsCache.set(fps, result);
+  return result;
+}
+
+/** The rate as an ffmpeg rational string, e.g. `30000/1001` or `25/1` (for `-r`, `fps=`, encoders). */
+export function fpsRational(fps: number): string {
+  const { num, den } = canonicalFps(fps);
+  return `${num}/${den}`;
+}
+
 /** Frame boundary nearest to `t`: `t` is first quantised to whole milliseconds, then rounded. */
 function toFrame(t: Seconds, fps: number): number {
-  return Math.round((Math.round(t * 1000) * fps) / 1000);
+  return Math.round((Math.round(t * 1000) * canonicalFps(fps).value) / 1000);
 }
 
 /** Number of output frames for a duration. */
@@ -144,12 +193,12 @@ export function frameCount(duration: Seconds, fps: number): number {
 
 /** Timeline time shown by output frame `index`. */
 export function frameTime(index: number, fps: number): Seconds {
-  return index / fps;
+  return index / canonicalFps(fps).value;
 }
 
 /** Nearest frame boundary to `t`, in seconds. */
 export function snapToFrame(t: Seconds, fps: number): Seconds {
-  return toFrame(t, fps) / fps;
+  return toFrame(t, fps) / canonicalFps(fps).value;
 }
 
 /**
@@ -158,7 +207,16 @@ export function snapToFrame(t: Seconds, fps: number): Seconds {
  * This is the single rule used by `aive frames`, the preview cursor and the renderer.
  */
 export function frameAt(t: Seconds, fps: number): number {
-  return Math.max(0, Math.floor(t * fps + 1e-4));
+  return Math.max(0, Math.floor(t * canonicalFps(fps).value + 1e-4));
+}
+
+/**
+ * Source time of the `k`-th frame of a clip whose first frame shows source time `origin`:
+ * `origin + k / fps`. The one formula behind {@link sourceTimeAtFrame} and the video reader,
+ * so random access and sequential reading compute bit-identical times.
+ */
+export function clipSourceTime(origin: Seconds, k: number, fps: number): Seconds {
+  return origin + k / canonicalFps(fps).value;
 }
 
 /** Output frames [first, end) covered by the clip. Empty (first === end) when shorter than half a frame. */
@@ -176,7 +234,7 @@ export function activeAtFrame(project: Project, i: number, fps: number): Active 
 
 /** Source time of the clip at output frame `i`: `srcIn + (i − first)/fps`, from integers so it never drifts. */
 export function sourceTimeAtFrame(rc: ResolvedClip, i: number, fps: number): Seconds {
-  return rc.srcIn + (i - clipFrames(rc, fps).first) / fps;
+  return clipSourceTime(rc.srcIn, i - clipFrames(rc, fps).first, fps);
 }
 
 /**

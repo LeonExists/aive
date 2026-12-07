@@ -36,10 +36,12 @@ export const importCommand: CoreCommand = {
     const { imported } = result;
     const label = (m: (typeof imported)[number]): string => `${m.id} (${path.basename(m.source)})`;
     const fresh = imported.filter((m) => !m.reused);
+    const updated = imported.filter((m) => m.reused && m.changed === true);
     let version: number | null = null;
-    if (fresh.length > 0) {
+    if (fresh.length > 0 || updated.length > 0) {
       await writeProject(dir, result.project);
-      const saved = await saveVersion(dir, { message: `Imported ${fresh.map(label).join(", ")}`, source: "cli" });
+      const what = [fresh.length > 0 ? `Imported ${fresh.map(label).join(", ")}` : "", updated.length > 0 ? `Refreshed ${updated.map(label).join(", ")}` : ""].filter((x) => x !== "").join("; ");
+      const saved = await saveVersion(dir, { message: what, source: "cli" });
       version = saved?.n ?? null;
     }
     const lines = imported.map((m) => {

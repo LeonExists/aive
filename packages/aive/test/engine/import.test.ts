@@ -239,3 +239,29 @@ test("import: abort leaves no partial files", async () => {
   );
   assert.deepEqual(await listFiles(proj), []);
 });
+
+test("import: a CFR MPEG-TS file is remuxed (stream copy) to MP4 and the remux is described", async () => {
+  const { makeCodedVideo, framePts } = await import("../helpers/frame-media.ts");
+  const proj = join(dir, "ts");
+  const ts = await makeCodedVideo({ fps: "25", frames: 50, container: "ts" });
+  const progress: string[] = [];
+  const { project } = await importMedia(proj, emptyProject(), [ts], { proxies: false, proxyHeight: 144, onProgress: (_id, stage) => progress.push(stage) });
+  const ref = project.media["m1"]!;
+  assert.equal(ref.normalized, ".aive/normalized/m1.mp4");
+  assert.ok(progress.includes("normalize"));
+  const norm = join(proj, ref.normalized!);
+  const info = await probe(norm);
+  assert.equal(ref.info?.videoStream, info.videoStream);
+  assert.equal(ref.info?.startTime, info.startTime);
+  assert.equal(info.videoCodec, "h264");
+  assert.equal(info.vfr, false);
+  // stream copy: same number of frames, same spacing
+  const a = await framePts(ts, 0);
+  const b = await framePts(norm, info.videoStream!);
+  assert.equal(b.length, a.length);
+  b.forEach((p, n) => assert.ok(Math.abs(p - b[0]! - (a[n]! - a[0]!)) < 1e-3, `frame ${n}`));
+  // mp4/mkv sources are not remuxed
+  const mkv = await makeCodedVideo({ fps: "25", frames: 50, container: "mkv" });
+  const { project: p2 } = await importMedia(join(dir, "mkv"), emptyProject(), [mkv], { proxies: false, proxyHeight: 144 });
+  assert.equal(p2.media["m1"]!.normalized, undefined);
+});

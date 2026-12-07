@@ -16,7 +16,7 @@ export async function parseFrameSpec(spec: string): Promise<number[]> {
   const [a, b] = parseRange(spec.slice(0, at));
   const rate = Number(spec.slice(at + 1));
   const { sampleRange } = await import("../../compositor/frames.ts");
-  return sampleRange(a, b, rate);
+  return sampleRange(a, b, rate, MAX_FRAMES);
 }
 
 /** The `frames` command. */

@@ -50,3 +50,7 @@ Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. R
 - **One frame rule:** `frameAt(t, fps)` in timeline.ts (floor) decides which frame a timestamp means for `aive frames`, the preview cursor and the renderer. Clip edges snap to the nearest frame.
 - **Preview v1** plays only the topmost video clip with its own audio; audio-only tracks are silent in the preview (music arrives in Phase 3). Plain ES modules, no build, no framework.
 - **The project file is trusted input:** media paths may be absolute or `../`; the preview only serves files the project references, and Host/Origin guards block cross-site reads.
+- **Frame-exact decoding:** the reader decodes from the keyframe at or before the target and selects frames itself by timestamp (latest frame with pts ≤ target + a timebase-aware tolerance). `aive frames` and the renderer use the same code path, so Claude sees exactly the frames the MP4 contains.
+- **Clean sources only:** import normalises "unclean" sources (VFR; unusual containers like MPEG-TS; missing or negative timestamps; duration mismatches) into a clean CFR file in `.aive/normalized/`. Clean H.264/H.265 MP4/MOV/MKV/WebM from cameras and phones is used in place. Alpha sources are normalised losslessly (PNG-in-MOV).
+- **Frame rates** are canonical rationals (29.97 → 30000/1001) everywhere: timeline, decoder and encoder.
+- **Zoom limit:** a layer's decoding intermediate is capped at 4× the output frame area; beyond that the transform is rejected.

@@ -104,3 +104,96 @@ test("probe: uses a precomputed fingerprint and skips cover art", async () => {
   assert.equal(audioOnly.hasVideo, false);
   assert.equal(audioOnly.hasAudio, true);
 });
+
+test("probe: stream facts for the compositor (start time, stream, SAR, pixel format, alpha, colour matrix)", async () => {
+  const { makeCodedVideo } = await import("../helpers/frame-media.ts");
+  const plain = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "mp4" }), { fingerprint: "x" });
+  assert.deepEqual([plain.startTime, plain.videoStream, plain.sar, plain.pixFmt, plain.hasAlpha, plain.colorMatrix], [0, 0, undefined, "yuv420p", false, "bt601"]);
+  const late = await probe(await makeCodedVideo({ fps: "25", frames: 50, container: "mp4", videoDelay: 0.5 }), { fingerprint: "x" });
+  assert.ok(late.startTime! >= 0.5 && late.startTime! < 0.6, `video start ${late.startTime}`);
+  const sar = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "mp4", sar: "1/2" }), { fingerprint: "x" });
+  assert.deepEqual([sar.width, sar.height, sar.sar], [16, 16, "1:2"]);
+  const alpha = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "mov", alpha: true }), { fingerprint: "x" });
+  assert.deepEqual([alpha.pixFmt, alpha.hasAlpha], ["rgba", true]);
+  const ts = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "ts" }), { fingerprint: "x" });
+  assert.ok(ts.startTime! > 1, `MPEG-TS starts late: ${ts.startTime}`);
+  // the first non-cover video stream is chosen, even when a larger one follows
+  const two = await probe(await makeCodedVideo({ fps: "25", frames: 30, container: "mp4", secondStream: true }), { fingerprint: "x" });
+  assert.deepEqual([two.videoStream, two.width], [0, 32]);
+  // tagged and untagged matrices
+  const hd = join(dir, "hd.mp4");
+  await runFfmpeg(["-y", "-f", "lavfi", "-i", "color=c=gray:s=1280x720:d=0.1", "-c:v", "libx264", "-preset", "ultrafast", "-colorspace", "smpte170m", hd]);
+  assert.equal((await probe(hd)).colorMatrix, "bt601");
+  const hdUntagged = join(dir, "hd-untagged.mp4");
+  await runFfmpeg(["-y", "-f", "lavfi", "-i", "color=c=gray:s=1280x720:d=0.1", "-c:v", "libx264", "-preset", "ultrafast", hdUntagged]);
+  assert.equal((await probe(hdUntagged)).colorMatrix, "bt709");
+  const audio = join(dir, "tone2.m4a");
+  await runFfmpeg(["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", audio]);
+  const a = await probe(audio);
+  assert.equal(a.videoStream, undefined);
+  assert.equal(typeof a.startTime, "number");
+});
+
+test("pixFmtHasAlpha and colorMatrixFor", async () => {
+  const { pixFmtHasAlpha, colorMatrixFor } = await import("../../src/engine/probe.ts");
+  for (const f of ["yuva420p", "yuva444p12le", "rgba", "bgra", "argb", "abgr", "ya8", "gbrap", "gbrap10le", "rgba64le", "pal8"]) assert.equal(pixFmtHasAlpha(f), true, f);
+  for (const f of ["yuv420p", "yuv420p10le", "rgb24", "gray", "nv12", "gbrp", "yuvj420p"]) assert.equal(pixFmtHasAlpha(f), false, f);
+  assert.equal(colorMatrixFor("bt709", 480), "bt709");
+  assert.equal(colorMatrixFor("smpte170m", 1080), "bt601");
+  assert.equal(colorMatrixFor("bt470bg", 1080), "bt601");
+  assert.equal(colorMatrixFor("bt2020nc", 2160), "bt2020");
+  assert.equal(colorMatrixFor("bt2020c", 2160), "bt2020");
+  assert.equal(colorMatrixFor(undefined, 720), "bt709");
+  assert.equal(colorMatrixFor("unknown", 576), "bt601");
+});
+
+test("probe: durations use the video's own clock; unclean sources are flagged", async () => {
+  const { makeCodedVideo } = await import("../helpers/frame-media.ts");
+  const { probeStreams } = await import("../../src/engine/probe.ts");
+  const clean = await probeStreams(await makeCodedVideo({ fps: "25", frames: 50, container: "mp4" }), { fingerprint: "x" });
+  assert.deepEqual(clean.unclean, []);
+  assert.equal(clean.info.duration, 2);
+  // video-only MKV whose timestamps start at +9 s: the container says 13 s, the video lasts 4 s
+  const off = await probeStreams(await makeCodedVideo({ fps: "25", frames: 100, container: "mkv", tsOffset: 9 }), { fingerprint: "x" });
+  assert.equal(off.info.startTime, 9);
+  assert.equal(off.info.duration, 4);
+  assert.ok(off.unclean.some((w) => /video lasts/.test(w)), off.unclean.join("; "));
+  // video starting after audio: the video's interval, not the container's end
+  const late = await probeStreams(await makeCodedVideo({ fps: "25", frames: 50, container: "mp4", videoDelay: 0.5 }), { fingerprint: "x" });
+  assert.ok(Math.abs(late.info.duration - 2) < 1e-6, `duration ${late.info.duration}`);
+  assert.deepEqual(late.unclean, []);
+  // negative timestamps: no usable start time
+  const neg = await probeStreams(await makeCodedVideo({ fps: "25", frames: 100, container: "mkv", tsOffset: -2 }), { fingerprint: "x" });
+  assert.ok(neg.info.startTime === undefined || neg.info.startTime < 0, `start ${neg.info.startTime}`);
+  assert.ok(neg.unclean.length > 0);
+  const ts = await probeStreams(await makeCodedVideo({ fps: "25", frames: 50, container: "ts" }), { fingerprint: "x" });
+  assert.deepEqual(ts.unclean, ["container mpegts does not seek exactly"]);
+  assert.equal(ts.info.duration, 2);
+  const vfr = await probeStreams(await makeCodedVideo({ fps: "25", frames: 50, container: "mp4", vfr: true }), { fingerprint: "x" });
+  assert.ok(vfr.unclean.includes("variable frame rate"));
+});
+
+test("probe: VP9 with alpha_mode=1 in WebM has alpha", async () => {
+  const { makeCodedVideo } = await import("../helpers/frame-media.ts");
+  const info = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "webm", vp9: true, alpha: true }), { fingerprint: "x" });
+  assert.equal(info.videoCodec, "vp9");
+  assert.equal(info.hasAlpha, true);
+  const plain = await probe(await makeCodedVideo({ fps: "25", frames: 10, container: "webm", vp9: true }), { fingerprint: "x" });
+  assert.equal(plain.hasAlpha, false);
+});
+
+test("probe: VFR hidden behind avg = r frame rates is found from the timestamps", async () => {
+  const { makeCodedVideo } = await import("../helpers/frame-media.ts");
+  const { probeStreams, ptsAreUneven } = await import("../../src/engine/probe.ts");
+  const dropped = await probeStreams(await makeCodedVideo({ fps: "30", frames: 60, container: "webm", vp9: true, dropEvery: 4 }), { fingerprint: "x" });
+  assert.equal(dropped.info.vfr, true);
+  assert.ok(dropped.unclean.includes("variable frame rate"));
+  // evenly spaced clocks with rounding are not VFR: 90 kHz 23.976, 1 ms ticks at 29.97, B-frame reordering
+  for (const opts of [{ fps: "24000/1001", timescale: 90000, container: "mp4" as const }, { fps: "30000/1001", container: "mkv" as const }, { fps: "30", container: "mp4" as const, bframes: true }]) {
+    const r = await probeStreams(await makeCodedVideo({ frames: 60, ...opts }), { fingerprint: "x" });
+    assert.equal(r.info.vfr, false, JSON.stringify(opts));
+  }
+  assert.equal(ptsAreUneven([0, 3753, 7507, 11261, 15015, 18768]), false);
+  assert.equal(ptsAreUneven([0, 33, 67, 133, 167, 200, 267, 300, 333, 400]), true);
+  assert.equal(ptsAreUneven([0, 40, 80, 120, 160, 400, 440, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840, 880, 920, 960, 1000, 1040, 1080, 1120, 1160, 1200, 1240, 1280, 1320, 1360, 1400, 1440, 1480, 1520, 1560, 1600, 1640, 1680, 1720, 1760, 1800, 1840, 1880, 1920, 1960, 2000, 2040, 2080, 2120, 2160, 2200, 2240, 2280, 2320, 2360, 2400, 2440, 2480, 2520, 2560, 2600]), false, "one outlier is not VFR");
+});

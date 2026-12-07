@@ -430,3 +430,39 @@ test("frameAt maps a time to the frame on screen (floor, exact starts stay put)"
     for (let n = 0; n < 20000; n += 7) assert.equal(frameAt(n / fps, fps), n);
   }
 });
+
+test("canonicalFps: NTSC rates become n*1000/1001, integers n/1, others /1000", async () => {
+  const { canonicalFps, fpsRational } = await import("../../src/core/timeline.ts");
+  for (const [fps, num] of [[23.976, 24000], [29.97, 30000], [47.952, 48000], [59.94, 60000], [119.88, 120000], [29.9685, 30000], [29.972, 30000]] as const) {
+    assert.deepEqual(canonicalFps(fps), { num, den: 1001, value: num / 1001 }, `${fps}`);
+    assert.deepEqual(canonicalFps(num / 1001), canonicalFps(fps), `exact ${num}/1001`);
+  }
+  assert.deepEqual(canonicalFps(30), { num: 30, den: 1, value: 30 });
+  assert.deepEqual(canonicalFps(1), { num: 1, den: 1, value: 1 });
+  assert.deepEqual(canonicalFps(12.5), { num: 25, den: 2, value: 12.5 });
+  assert.deepEqual(canonicalFps(29.9), { num: 299, den: 10, value: 29.9 });
+  assert.equal(canonicalFps(29.965).den, 200); // outside the ±0.002 NTSC window
+  assert.equal(fpsRational(29.97), "30000/1001");
+  assert.equal(fpsRational(25), "25/1");
+  for (const bad of [0, -1, Number.NaN, Infinity]) assert.throws(() => canonicalFps(bad), (e: unknown) => isAiveError(e) && e.code === "FPS_INVALID");
+});
+
+test("23.976 and 24000/1001 are the same rate: frame 6000 maps identically everywhere", async () => {
+  const { frameAt, clipSourceTime } = await import("../../src/core/timeline.ts");
+  const a = 23.976;
+  const b = 24000 / 1001;
+  assert.equal(frameTime(6000, a), frameTime(6000, b));
+  assert.ok(Math.abs(frameTime(6000, a) - 250.25) < 1e-9);
+  assert.equal(frameAt(frameTime(6000, a), a), 6000);
+  assert.equal(frameAt(frameTime(6000, a), b), 6000);
+  assert.equal(frameCount(250.25, a), frameCount(250.25, b));
+  // without canonicalisation 6000 / 23.976 = 250.2502 s but 6000 frames of 24000/1001 end at 250.25 s
+  const p = project([video("v", [clip("a", 1.5, { in: 3, out: 300 })])]);
+  const rc = resolveClips(p)[0]!;
+  // still (random access) and sequence (origin + k) agree bit for bit
+  const first = clipFrames(rc, a).first;
+  assert.equal(sourceTimeAtFrame(rc, 6000, a), clipSourceTime(rc.srcIn, 6000 - first, a));
+  assert.equal(sourceTimeAtFrame(rc, 6000, a), sourceTimeAtFrame(rc, 6000, b));
+  assert.deepEqual(clipFrames(rc, a), clipFrames(rc, b));
+  assert.deepEqual(spans(p, a), spans(p, b));
+});

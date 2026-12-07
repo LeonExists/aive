@@ -60,8 +60,22 @@ export interface MediaInfo {
   duration: Seconds;
   hasVideo: boolean;
   hasAudio: boolean;
+  /** Display width in square pixels (after rotation and sample aspect ratio). */
   width?: number;
+  /** Display height in square pixels (after rotation). */
   height?: number;
+  /** Presentation time of the first frame in the container; source time 0 = this instant. */
+  startTime?: Seconds;
+  /** Absolute ffprobe index of the video stream aive decodes (cover art excluded). */
+  videoStream?: number;
+  /** Sample aspect ratio as "num:den" when not 1:1 (anamorphic sources). */
+  sar?: string;
+  /** Decoded pixel format, e.g. "yuv420p", "yuva420p". */
+  pixFmt?: string;
+  /** True when the picture carries an alpha channel. */
+  hasAlpha?: boolean;
+  /** YUV→RGB matrix to decode with ("bt709", "bt601", "bt2020"); untagged sources get bt709 if height ≥ 720, else bt601. */
+  colorMatrix?: string;
   /** Average frame rate (frames per second). */
   fps?: number;
   /** True when the source has a variable frame rate. */

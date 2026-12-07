@@ -1,11 +1,12 @@
 import { access, copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { AiveError } from "../core/errors.ts";
+import { AiveError, isAiveError } from "../core/errors.ts";
 import { renameWithRetry } from "../core/fsutil.ts";
 import { projectPaths } from "../core/paths.ts";
 import type { MediaInfo, MediaRef, Project } from "../core/types.ts";
 import { runFfmpeg } from "./ffmpeg.ts";
 import { fingerprint } from "./fingerprint.ts";
+import { videoDecoderFor } from "./decoders.ts";
 import { probeStreams } from "./probe.ts";
 import type { ProbeResult } from "./probe.ts";
 
@@ -17,6 +18,8 @@ export interface ImportedMedia {
   source: string;
   /** True when the file was already in the project (same fingerprint). */
   reused: boolean;
+  /** For reused entries: the reference changed (regenerated or newly normalised file, refreshed info); the project must be written. */
+  changed?: boolean;
 }
 
 /** Import steps reported through `onProgress`. */
@@ -115,7 +118,8 @@ async function encodeAtomically(
   run: { onSeconds?: (s: number) => void; signal?: AbortSignal },
 ): Promise<void> {
   await mkdir(dirname(out), { recursive: true });
-  const part = out.replace(/\.mp4$/, ".part.mp4");
+  const ext = extname(out);
+  const part = `${out.slice(0, out.length - ext.length)}.part${ext}`;
   try {
     await runFfmpeg(args(part), { onProgress: run.onSeconds, signal: run.signal });
     await renameWithRetry(part, out);
@@ -129,7 +133,8 @@ const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 /**
  * Imports files into a project: probes them, dedups by fingerprint, optionally copies
  * them into `<project>/media/`, converts variable-frame-rate footage to constant
- * (`.aive/normalized/<id>.mp4`) and builds preview proxies (`.aive/proxies/<id>.mp4`).
+ * (`.aive/normalized/<id>.mp4`), remuxes video in badly seekable containers (MPEG-TS, MXF, AVI…)
+ * into MP4 at the same path (stream copy; re-encode if that fails) and builds preview proxies (`.aive/proxies/<id>.mp4`).
  * Pure with respect to `project`: returns a new object and never writes project.aive.json.
  *
  * The VFR to CFR conversion is a full-resolution, 8-bit software (libx264) re-encode: for a
@@ -160,23 +165,67 @@ export async function importMedia(
     if (opts.signal?.aborted) throw new AiveError("FFMPEG_ABORTED", "The import was cancelled.", "Run the import again.");
   };
 
-  /** Builds the normalized CFR copy of `source`; returns its project-relative path. */
+  /**
+   * Builds the normalized copy of `source` by re-encoding: constant frame rate, clean timestamps
+   * from 0. Sources with alpha become lossless PNG in MOV (alpha kept), others H.264 in MP4.
+   * Returns its project-relative path.
+   */
   async function normalize(id: string, source: string, p: ProbeResult): Promise<string> {
-    const rel = `.aive/normalized/${id}.mp4`;
     const { info } = p;
+    const alpha = info.hasAlpha === true;
+    const name = `${id}.${alpha ? "mov" : "mp4"}`;
+    const decoder = await videoDecoderFor(info, source);
+    const rate = info.vfr || p.nominalRate === undefined ? cfrTargetRate(p.nominalFps, info.fps ?? 30) : p.nominalRate;
     report(id, "normalize", 0);
     await encodeAtomically(
-      join(paths.normalized, `${id}.mp4`),
+      join(paths.normalized, name),
       (out) => [
-        "-y", "-i", source, "-map", `0:${p.videoStreamIndex ?? "v:0"}`, "-map", "0:a:0?",
-        "-fps_mode", "cfr", "-r", cfrTargetRate(p.nominalFps, info.fps ?? 30),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", out,
+        "-y", ...(decoder ? ["-c:v", decoder] : []), "-i", source, "-map", `0:${p.videoStreamIndex ?? "v:0"}`, "-map", "0:a:0?",
+        "-fps_mode", "cfr", "-r", rate,
+        ...(alpha ? ["-c:v", "png", "-pix_fmt", "rgba"] : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"]),
+        "-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero",
+        ...(alpha ? ["-f", "mov"] : ["-movflags", "+faststart", "-f", "mp4"]), out,
       ],
       { onSeconds: (s) => report(id, "normalize", info.duration > 0 ? s / info.duration : 0), signal: opts.signal },
     );
     report(id, "normalize", 1);
+    return `.aive/normalized/${name}`;
+  }
+
+  /**
+   * Copies the streams of a file whose only problem is its container (MPEG-TS, MXF, AVI, …) into
+   * an MP4 without re-encoding, so frame-exact seeking works. Falls back to {@link normalize} when
+   * the codecs cannot go into MP4 or the remux is still not clean. Returns the project-relative path.
+   */
+  async function remux(id: string, source: string, p: ProbeResult): Promise<string> {
+    report(id, "normalize", 0);
+    const rel = `.aive/normalized/${id}.mp4`;
+    try {
+      await encodeAtomically(
+        join(paths.normalized, `${id}.mp4`),
+        (out) => [
+          "-y", "-i", source, "-map", `0:${p.videoStreamIndex ?? "v:0"}`, "-map", "0:a:0?",
+          "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", out,
+        ],
+        { onSeconds: (s) => report(id, "normalize", p.info.duration > 0 ? s / p.info.duration : 0), signal: opts.signal },
+      );
+      if ((await probeStreams(join(root, rel), { fingerprint: "-" })).unclean.length > 0) return normalize(id, source, p);
+    } catch (err) {
+      if (isAiveError(err) && err.code === "FFMPEG_ABORTED") throw err;
+      return normalize(id, source, p);
+    }
+    report(id, "normalize", 1);
     return rel;
+  }
+
+  /**
+   * Builds `.aive/normalized/<id>.*` when the video is not clean (see `uncleanReasons` in probe.ts):
+   * a remux when only the container is the problem, otherwise a re-encode. Undefined when clean.
+   */
+  async function buildNormalized(id: string, source: string, p: ProbeResult): Promise<string | undefined> {
+    if (!p.info.hasVideo || p.unclean.length === 0) return undefined;
+    const onlyContainer = p.unclean.every((why) => why.startsWith("container "));
+    return onlyContainer && !p.info.hasAlpha ? remux(id, source, p) : normalize(id, source, p);
   }
 
   /**
@@ -212,25 +261,41 @@ export async function importMedia(
     const existingId = Object.keys(next.media).find((k) => next.media[k]?.info?.fingerprint === fp);
 
     if (existingId !== undefined) {
-      // Already imported: only regenerate derived files that went missing.
+      // Already imported: regenerate derived files that went missing, normalise media imported before
+      // the cleanliness checks existed, and refresh info that lacks the fields the compositor needs.
       const ref = next.media[existingId]!;
+      const before = JSON.stringify(ref);
       const stored = resolve(root, ref.path);
       const source = (await exists(stored)) ? stored : abs;
-      const needNormalized = ref.normalized !== undefined && !(await exists(join(root, ref.normalized)));
-      const needProxy = opts.proxies && ref.info?.hasVideo === true && (ref.proxy === undefined || !(await exists(join(root, ref.proxy))));
-      if (needNormalized || needProxy) {
+      const missingNormalized = ref.normalized !== undefined && !(await exists(join(root, ref.normalized)));
+      // Imported before the stream facts existed: also never checked for cleanliness.
+      const legacyInfo = ref.info?.hasVideo === true && (ref.info.videoStream === undefined || ref.info.colorMatrix === undefined || ref.info.startTime === undefined);
+      const mayBeUnclean = legacyInfo && ref.normalized === undefined;
+      let needProxy = opts.proxies && ref.info?.hasVideo === true && (ref.proxy === undefined || !(await exists(join(root, ref.proxy))));
+      if (missingNormalized || legacyInfo || mayBeUnclean || needProxy) {
         report(existingId, "probe", 0);
         const sp = await probeStreams(source, { fingerprint: fp });
         report(existingId, "probe", 1);
-        if (needNormalized) ref.normalized = await normalize(existingId, source, sp);
-        if (needProxy) {
+        const fresh = missingNormalized || mayBeUnclean ? await buildNormalized(existingId, source, sp) : undefined;
+        if (missingNormalized && fresh === undefined) ref.normalized = await normalize(existingId, source, sp);
+        else if (fresh !== undefined) ref.normalized = fresh;
+        if (fresh !== undefined || missingNormalized) {
+          // Describe the file that is actually used, keep the original's fingerprint; the old proxy is stale.
+          ref.info = (await probeStreams(join(root, ref.normalized!), { fingerprint: fp })).info;
+          needProxy = opts.proxies;
+        } else if (ref.normalized === undefined) {
+          ref.info = sp.info;
+        } else if (legacyInfo) {
+          ref.info = (await probeStreams(join(root, ref.normalized), { fingerprint: fp })).info;
+        }
+        if (needProxy && ref.info?.hasVideo) {
           // The proxy is built from the normalized copy when there is one (it has a single video stream).
           const from = ref.normalized ? join(root, ref.normalized) : source;
           const videoMap = ref.normalized ? "v:0" : String(sp.videoStreamIndex ?? "v:0");
-          ref.proxy = await makeProxy(existingId, from, videoMap, ref.info!);
+          ref.proxy = await makeProxy(existingId, from, videoMap, ref.info);
         }
       }
-      imported.push({ id: existingId, ref, source, reused: true });
+      imported.push({ id: existingId, ref, source, reused: true, changed: JSON.stringify(ref) !== before });
       continue;
     }
 
@@ -251,8 +316,9 @@ export async function importMedia(
     const ref: MediaRef = { path: toProjectPath(root, source), info: sp.info };
     let proxySource = source;
     let videoMap = String(sp.videoStreamIndex ?? "v:0");
-    if (sp.info.hasVideo && sp.info.vfr) {
-      ref.normalized = await normalize(id, source, sp);
+    const normalized = await buildNormalized(id, source, sp);
+    if (normalized !== undefined) {
+      ref.normalized = normalized;
       proxySource = join(root, ref.normalized);
       videoMap = "v:0";
       // Describe the file that is actually used, but keep the original's fingerprint.

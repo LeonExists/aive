@@ -11,12 +11,12 @@
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { AiveError, isAiveError } from "../core/errors.ts";
+import { limiter } from "../core/limiter.ts";
 import { resolveMediaPath } from "../core/media-path.ts";
 import { projectPaths } from "../core/paths.ts";
 import { canonicalFps, frameCount, formatTime, timelineDuration } from "../core/timeline.ts";
 import type { Project } from "../core/types.ts";
 import { parseHexColor } from "../compositor/composite.ts";
-import { limiter } from "../compositor/frames.ts";
 import { runFfmpeg } from "../engine/ffmpeg.ts";
 import { detectEncoders, pickEncoder, type EncodeQuality, type EncoderInfo, type EncoderKind } from "../engine/encoders.ts";
 import { audioKeyInput, BYTES_PER_SAMPLE, encodeAac, planAudio, renderAudioSegment, segmentSamples, type AudioPart, type AudioPiece } from "./audio.ts";
@@ -204,7 +204,7 @@ async function allLimited<T>(items: T[], n: number, signal: AbortSignal | undefi
  * remembered for 7 days, so later `auto` renders start with the CPU encoder. An explicitly chosen
  * encoder that fails rejects with ENCODE_FAILED.
  * @throws AiveError RENDER_EMPTY, RANGE_INVALID, OUTPUT_INVALID, OUTPUT_LOCKED, ENCODER_UNAVAILABLE,
- *   ENCODE_FAILED, RENDER_ABORTED, MEDIA_UNKNOWN / MEDIA_MISSING / MEDIA_CHANGED, TRANSFORM_INVALID,
+ *   ENCODE_FAILED, RENDER_ABORTED, MEDIA_UNKNOWN / MEDIA_NOT_FOUND / MEDIA_CHANGED, TRANSFORM_INVALID,
  *   and reader/ffmpeg errors.
  */
 export async function renderProject(projectDir: string, project: Project, opts: RenderOptions = {}): Promise<RenderResult> {

@@ -8,7 +8,7 @@ import { readProjectRaw } from "../../core/project.ts";
 import { validateProject } from "../../core/validate.ts";
 import { parseCommandArgs } from "../args.ts";
 import type { CliContext, CoreCommand } from "./shared.ts";
-import { plural } from "./shared.ts";
+import { plural, validationOpts } from "./shared.ts";
 
 const USAGE = "aive doctor";
 const MIN_NODE_MAJOR = 26;
@@ -91,7 +91,7 @@ function checkPlugins(ctx: CliContext): Check {
 async function checkProject(ctx: CliContext, dir: string): Promise<Check> {
   try {
     ctx.settings(); // a malformed settings file is reported as itself, not as a failing plugin
-    const r = await validateProject(await readProjectRaw(dir), { plugins: ctx.host.validators() });
+    const r = await validateProject(await readProjectRaw(dir), validationOpts(ctx));
     if (r.ok) return { name: "project", ok: true, detail: `${dir} is valid${r.warnings.length > 0 ? ` (${plural(r.warnings.length, "warning")})` : ""}` };
     return { name: "project", ok: false, detail: `${dir} has ${plural(r.errors.length, "error")}; run \`aive validate\`` };
   } catch (err) {

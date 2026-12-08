@@ -236,9 +236,9 @@ test("in/out against known media duration", async () => {
     { id: "c2", media: "m1", at: 100, in: 0, out: 60.002 },
   ]);
   const errors = await errorsOf(doc);
-  assertIssue(errors, "tracks[0].clips[0].in", "not before the end");
-  assertIssue(errors, "tracks[0].clips[0].out", "past the end");
-  assertIssue(errors, "tracks[0].clips[1].out", "past the end");
+  assertIssue(errors, "tracks[0].clips[0].in", "in 1:00.000 is not before the media's end 1:00.000");
+  assertIssue(errors, "tracks[0].clips[0].out", "out 1:10.000 is past the media's end 1:00.000");
+  assertIssue(errors, "tracks[0].clips[1].out", "out 1:00.002 is past the media's end 1:00.000");
   const ok = await validateProject(withClips([{ id: "c1", media: "m1", at: 0, in: 0, out: 60.0005 }]), { plugins: KNOWN });
   assert.equal(ok.ok, true);
 });
@@ -288,15 +288,23 @@ test("graphics item dur must be positive", async () => {
   assertIssue(await errorsOf(doc), "tracks[1].items[0].dur", "too small");
 });
 
-test("unknown plugin: error with enable command and suggestion", async () => {
+test("unknown plugin: not installed says so, with a suggestion for typos", async () => {
   const doc = specExample() as Any;
   doc["tracks"][0]["clips"][0]["effects"][0]["plugin"] = "zoom-pam";
-  const i = assertIssue(await errorsOf(doc), "tracks[0].clips[0].effects[0].plugin", 'plugin "zoom-pam"');
-  assert.match(i.fix, /^Did you mean `zoom-pan`\? Otherwise enable it: `aive plugins enable zoom-pam`/);
+  const i = assertIssue(await errorsOf(doc), "tracks[0].clips[0].effects[0].plugin", 'plugin "zoom-pam" is not installed');
+  assert.match(i.fix, /^Did you mean `zoom-pan`\? Otherwise no plugin named zoom-pam is installed\. It may arrive in a later phase; remove the block for now\.$/);
   const doc2 = specExample() as Any;
   doc2["tracks"][0]["clips"][0]["effects"][0]["plugin"] = "something-else";
-  const j = assertIssue(await errorsOf(doc2), "tracks[0].clips[0].effects[0].plugin", 'plugin "something-else"');
-  assert.match(j.fix, /^Enable it: `aive plugins enable something-else`/);
+  const j = assertIssue(await errorsOf(doc2), "tracks[0].clips[0].effects[0].plugin", 'plugin "something-else" is not installed');
+  assert.equal(j.fix, "No plugin named something-else is installed. It may arrive in a later phase; remove the block for now.");
+});
+
+test("unknown plugin: installed but disabled gets the enable command", async () => {
+  const doc = specExample() as Any;
+  doc["tracks"][0]["clips"][0]["effects"][0]["plugin"] = "later-fx";
+  const r = await validateProject(doc, { plugins: KNOWN, disabledPlugins: ["later-fx"] });
+  const i = assertIssue(r.errors, "tracks[0].clips[0].effects[0].plugin", 'plugin "later-fx" is installed but disabled');
+  assert.equal(i.fix, "Enable it: `aive plugins enable later-fx`.");
 });
 
 test("plugin schema delegation reports full paths with the plugin as source", async () => {

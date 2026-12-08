@@ -39,12 +39,12 @@ describe("newProject", () => {
       media: {},
       tracks: [
         { id: "v1", kind: "video", clips: [] },
-        { id: "a1", kind: "audio", clips: [] },
       ],
     });
     assert.equal(text, `${JSON.stringify(JSON.parse(text), null, 2)}\n`);
     assert.match(await readFile(join(dir, ".gitignore"), "utf8"), /^\.aive\/\*$[\s\S]*^!\.aive\/versions\/$[\s\S]*^renders\/$/m);
     assert.match(await readFile(join(dir, "aive", "workflow.md"), "utf8"), /stop/i);
+    assert.match(await readFile(join(dir, "aive", "workflow.md"), "utf8"), /aive frames --media/);
 
     const versions = await listVersions(dir);
     assert.equal(versions.length, 1);

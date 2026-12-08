@@ -35,7 +35,17 @@ export const settingsCommand: CoreCommand = {
         const all = ctx.settings().all();
         const width = Math.max(...all.map((s) => s.key.length));
         const text = all.map((s) => `${s.key.padEnd(width)}  ${formatValue(s.value)}${s.source === "default" ? "" : `  (${s.source})`}`).join("\n");
-        return { data: { settings: all.map((s) => ({ key: s.key, value: s.value, source: s.source })) }, text };
+        return {
+          data: {
+            settings: all.map((s) => ({
+              key: s.key, value: s.value, source: s.source, explain: s.def.explain, type: s.def.type,
+              ...(s.def.enum === undefined ? {} : { allowed: s.def.enum }),
+              ...(s.def.min === undefined ? {} : { min: s.def.min }),
+              ...(s.def.max === undefined ? {} : { max: s.def.max }),
+            })),
+          },
+          text,
+        };
       }
       case "get": {
         const r = ctx.settings().resolve(needKey());

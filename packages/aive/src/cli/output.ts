@@ -7,9 +7,7 @@
  */
 import { isAiveError } from "../core/errors.ts";
 import type { CommandResult } from "../core/plugin-api.ts";
-
-/** Error code of a project that failed validation (maps to exit code 2). */
-export const VALIDATION_FAILED = "VALIDATION_FAILED";
+import { VALIDATION_FAILED } from "../core/validate.ts";
 
 /** Exit code for a thrown value: 2 for validation failures, 1 for other AiveErrors, 3 for anything else. */
 export function exitCodeFor(err: unknown): number {

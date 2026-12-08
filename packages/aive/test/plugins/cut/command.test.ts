@@ -99,12 +99,32 @@ describe("aive cut commands", () => {
     const versions = await listVersions(dir);
     assert.equal(versions.length, before + 2);
     const [manual, cut] = versions.slice(-2);
-    assert.deepEqual([manual!.message, manual!.source], ["Unsaved manual edit", "auto"]);
+    assert.deepEqual([manual!.message, manual!.source], ["Manual edit: c1.volume unset→0.5", "auto"]);
     assert.deepEqual([cut!.source, cut!.why], ["cli", "drop outro"]);
     // Undo returns to the manual edit, which still holds the volume change.
     await undo(dir);
     const back = await clips();
     assert.deepEqual([back.length, back[0]!.volume], [2, 0.5]);
+  });
+
+  test("an invalid manual edit is not saved: VALIDATION_FAILED, nothing written", async () => {
+    const before = (await listVersions(dir)).length;
+    const p = await readProject(dir);
+    (p.tracks[0] as { clips: Clip[] }).clips[0]!.media = "m9";
+    await writeProject(dir, p);
+    const file = fs.readFileSync(path.join(dir, "project.aive.json"), "utf8");
+    await assert.rejects(cutCommand.run(["remove", "c2"], ctx()), (e: unknown) => e instanceof AiveError && e.code === "VALIDATION_FAILED" && /unknown media "m9"/.test(e.message) && /aive validate/.test(e.hint));
+    assert.equal((await listVersions(dir)).length, before);
+    assert.equal(fs.readFileSync(path.join(dir, "project.aive.json"), "utf8"), file);
+  });
+
+  test("--json data lists created, changed and removed clip ids and the clip order", async () => {
+    const split = (await cutCommand.run(["split", "c2", "12.5"], ctx())).data as { clipIds: unknown };
+    assert.deepEqual(split.clipIds, { created: ["c3"], changed: ["c2"], removed: [], order: { v1: ["c1", "c2", "c3"] } });
+    const gone = (await cutCommand.run(["remove", "c1"], ctx())).data as { clipIds: { removed: string[]; changed: string[]; order: unknown } };
+    assert.deepEqual(gone.clipIds.removed, ["c1"]);
+    assert.deepEqual(gone.clipIds.changed, ["c2", "c3"], "later clips move up (ripple)");
+    assert.deepEqual(gone.clipIds.order, { v1: ["c2", "c3"] });
   });
 
   test("a no-op edit reports no change and adds no version", async () => {

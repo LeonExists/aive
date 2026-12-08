@@ -206,7 +206,7 @@ test("import: proxy never upscales and validates its height", async () => {
   for (const bad of [143, 0, 1.5, Number.NaN]) {
     await assert.rejects(
       importMedia(proj, emptyProject(), [small], { proxies: true, proxyHeight: bad }),
-      (e: unknown) => (e as { code?: string }).code === "INVALID_PROXY_HEIGHT",
+      (e: unknown) => (e as { code?: string }).code === "PROXY_HEIGHT_INVALID",
     );
   }
 });
@@ -280,4 +280,33 @@ test("stored media paths: relative inside the project, absolute (forward slashes
   await runFfmpeg(["-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=1", "-y", insideFile]);
   const { project: p2 } = await importMedia(proj, emptyProject(), [insideFile], { proxies: false, proxyHeight: 144 });
   assert.equal(p2.media["m1"]!.path, "media/inside.mp4");
+});
+
+test("import: checkpoints save the entry before the proxy, then the proxy; a re-run completes a missing proxy", async () => {
+  const proj = join(dir, "checkpoints");
+  const video = await makeTestVideo({ seconds: 2 });
+  const seen: Array<[string, string, boolean, boolean]> = [];
+  const { project, imported } = await importMedia(proj, emptyProject(), [video], {
+    proxies: true,
+    proxyHeight: 144,
+    onCheckpoint: async (p, cp) => {
+      const ref = p.media[cp.id]!;
+      seen.push([cp.id, cp.stage, ref.info !== undefined, ref.proxy !== undefined]);
+      if (cp.stage === "registered") assert.equal(await exists(join(proj, ".aive", "proxies", "m1.mp4")), false, "no proxy file yet at the first checkpoint");
+    },
+  });
+  assert.deepEqual(seen, [["m1", "registered", true, false], ["m1", "proxy", true, true]]);
+  assert.equal(imported[0]!.proxy, "done");
+
+  // the proxy goes missing (e.g. the first run was killed): a re-run rebuilds only that
+  await rm(join(proj, ".aive", "proxies", "m1.mp4"));
+  const stages: string[] = [];
+  const again = await importMedia(proj, project, [video], { proxies: true, proxyHeight: 144, onCheckpoint: (_p, cp) => void stages.push(cp.stage) });
+  assert.deepEqual(stages, ["proxy"]);
+  assert.deepEqual([again.imported[0]!.reused, again.imported[0]!.proxy], [true, "done"]);
+  assert.ok(await exists(join(proj, ".aive", "proxies", "m1.mp4")));
+
+  // proxy states without checkpoints
+  const none = await importMedia(join(dir, "noproxy"), emptyProject(), [video], { proxies: false, proxyHeight: 144 });
+  assert.equal(none.imported[0]!.proxy, "skipped");
 });

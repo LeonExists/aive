@@ -7,7 +7,7 @@ import { currentVersion } from "../../core/versions.ts";
 import type { EncodeQuality, EncoderKind } from "../../engine/encoders.ts";
 import { renderProject } from "../../render/render.ts";
 import { parseCommandArgs, stringOption } from "../args.ts";
-import { displayPath, prepareProject, type CliContext, type CoreCommand } from "./shared.ts";
+import { displayPath, prepareProject, withAbortOnSignals, type CliContext, type CoreCommand } from "./shared.ts";
 
 const USAGE = "aive render [--range a-b] [--out <file>] [--encoder auto|nvenc|videotoolbox|qsv|cpu] [--codec h264|h265] [--quality high|medium|draft] [--preset youtube]";
 
@@ -42,22 +42,17 @@ export const renderCommand: CoreCommand = {
     const version = (await currentVersion(dir))?.n ?? 0;
     const outArg = stringOption(parsed, "out");
     const out = outArg === undefined ? path.join(projectPaths(dir).renders, `${path.basename(dir)}-v${version}.mp4`) : path.resolve(ctx.cwd, outArg);
-    // Ctrl+C / termination: stop the render cleanly (children exit, temp files go) instead of dying mid-write
-    const stop = new AbortController();
-    const onSignal = (): void => stop.abort();
-    const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", ...(process.platform === "win32" ? ["SIGBREAK" as const] : [])];
-    for (const s of signals) process.on(s, onSignal);
     let result;
     try {
-      result = await renderProject(dir, project, {
-        ...(range === undefined ? {} : { range }), out, encoder, codec, quality, segmentSeconds, threads, signal: stop.signal,
+      // Ctrl+C / termination stops the render cleanly (children exit, temp files go) instead of dying mid-write.
+      result = await withAbortOnSignals((signal) => renderProject(dir, project, {
+        ...(range === undefined ? {} : { range }), out, encoder, codec, quality, segmentSeconds, threads, signal,
         onProgress: (p) => {
           const seg = p.segments !== undefined && p.segments > 1 && p.segment !== undefined ? `, segment ${p.segment}/${p.segments}` : "";
           ctx.progress(`rendering ${Math.round(p.fraction * 100)}% (${p.phase}${seg})`);
         },
-      });
+      }));
     } finally {
-      for (const s of signals) process.off(s, onSignal);
       ctx.progress(null);
     }
     if (result.encoderFallback) ctx.log(`warning: ${result.encoderFallback.from} failed (${result.encoderFallback.reason}); rendered with ${result.encoderFallback.to} instead.`);

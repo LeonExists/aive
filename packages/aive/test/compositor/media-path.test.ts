@@ -44,20 +44,20 @@ test("resolveMediaPath: ~library paths, backslashes and absolute paths", async (
     // on POSIX a backslash is part of the file name, not a separator
     await writeFile(path.join(dir, "media", "back\\slash.mp4"), "x");
     assert.equal(resolveMediaPath(dir, { path: "media/back\\slash.mp4" }, "source"), path.join(dir, "media", "back\\slash.mp4"));
-    assert.throws(() => resolveMediaPath(dir, { path: "media\\a.mp4" }, "source"), (e) => isAiveError(e) && e.code === "MEDIA_MISSING");
+    assert.throws(() => resolveMediaPath(dir, { path: "media\\a.mp4" }, "source"), (e) => isAiveError(e) && e.code === "MEDIA_NOT_FOUND");
     // a local file whose relative name merely looks like a Windows path is used as is
     await writeFile(path.join(dir, "C:\\clip.mp4"), "x");
     assert.equal(resolveMediaPath(dir, { path: "C:\\clip.mp4" }, "source"), path.join(dir, "C:\\clip.mp4"));
     for (const win of ["C:\\Users\\me\\a.mp4", "D:/clips/a.mp4", "\\\\server\\share\\a.mp4"]) {
-      assert.throws(() => resolveMediaPath(dir, { path: win }, "source"), (e) => isAiveError(e) && e.code === "MEDIA_MISSING" && /Windows/.test(e.hint), win);
+      assert.throws(() => resolveMediaPath(dir, { path: win }, "source"), (e) => isAiveError(e) && e.code === "MEDIA_NOT_FOUND" && /Windows/.test(e.hint), win);
     }
   }
   const abs = path.join(dir, "media", "a.mp4");
   assert.equal(resolveMediaPath("/somewhere/else", { path: abs }, "source"), abs);
 });
 
-test("resolveMediaPath: a missing file is MEDIA_MISSING with a hint", () => {
+test("resolveMediaPath: a missing file is MEDIA_NOT_FOUND with a hint", () => {
   for (const ref of [{ path: "media/none.mp4" }, { path: "~library/none.mp4" }, { path: "media/a.mp4", normalized: "media/none.mp4" }]) {
-    assert.throws(() => resolveMediaPath(dir, ref, "source"), (e) => isAiveError(e) && e.code === "MEDIA_MISSING" && e.hint.includes("aive import"));
+    assert.throws(() => resolveMediaPath(dir, ref, "source"), (e) => isAiveError(e) && e.code === "MEDIA_NOT_FOUND" && e.hint.includes("aive import"));
   }
 });

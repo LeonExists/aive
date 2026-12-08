@@ -40,6 +40,8 @@ export interface PreviewOptions {
   open?: boolean;
   /** Enabled plugins, passed to the validator. */
   plugins?: PluginValidator[];
+  /** Installed plugins that are switched off (for the validator's hint). */
+  disabledPlugins?: string[];
   /** Receives log lines (recorded cursors, problems). Default `console.log`. */
   log?: (line: string) => void;
 }
@@ -180,6 +182,7 @@ export async function startPreview(projectDir: string, opts: PreviewOptions = {}
     throw new AiveError("PREVIEW_HOST_INVALID", `The preview only listens on the local machine, not on "${host}".`, "Use 127.0.0.1 (the default), localhost or ::1.");
   }
   const plugins = opts.plugins ?? [];
+  const disabledPlugins = opts.disabledPlugins ?? [];
   const paths = projectPaths(projectDir);
   let allowedHosts = new Set<string>();
 
@@ -194,7 +197,7 @@ export async function startPreview(projectDir: string, opts: PreviewOptions = {}
     let issues: Issue[] = [];
     let ok = false;
     try {
-      const result = await validateProject(await readProjectRaw(projectDir), { plugins });
+      const result = await validateProject(await readProjectRaw(projectDir), { plugins, disabledPlugins });
       issues = [...result.errors, ...result.warnings];
       if (result.ok && result.project !== undefined) {
         const project = result.project;

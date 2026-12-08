@@ -2,7 +2,7 @@
 import { readProjectRaw } from "../../core/project.ts";
 import { formatIssues, validateProject } from "../../core/validate.ts";
 import { parseCommandArgs, stringOption } from "../args.ts";
-import { plural, requireProject, saveManualEdit, validationError, type CoreCommand } from "./shared.ts";
+import { plural, requireProject, saveManualEdit, validationError, validationOpts, type CoreCommand } from "./shared.ts";
 
 const USAGE = "aive validate [-m <message>] [--why <reason>]";
 
@@ -15,7 +15,7 @@ export const validateCommand: CoreCommand = {
     const parsed = parseCommandArgs(args, { message: { type: "string", short: "m" }, why: { type: "string" } }, USAGE);
     const dir = requireProject(ctx);
     ctx.settings(); // a malformed settings file is reported as itself, not as a failing plugin
-    const result = await validateProject(await readProjectRaw(dir), { plugins: ctx.host.validators() });
+    const result = await validateProject(await readProjectRaw(dir), validationOpts(ctx));
     if (!result.ok) throw validationError(result.errors, result.warnings);
     const message = stringOption(parsed, "message");
     const why = stringOption(parsed, "why");

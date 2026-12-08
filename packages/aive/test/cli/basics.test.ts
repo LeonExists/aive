@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { jsonData, makeSandbox, removeSandbox, runCli, type Sandbox } from "./cli-helpers.ts";
 
@@ -79,6 +80,11 @@ describe("cli basics", () => {
     assert.match(set.stdout, /render\.codec = h265 \(global\)/);
     assert.deepEqual(jsonData(await runCli(sb, ["settings", "get", "render.codec", "--json"])), { key: "render.codec", value: "h265", source: "global" });
     assert.match((await runCli(sb, ["settings", "list"])).stdout, /render\.codec\s+h265\s+\(global\)/);
+    const listed = (jsonData(await runCli(sb, ["settings", "list", "--json"])) as { settings: Record<string, unknown>[] }).settings;
+    const enc = listed.find((x) => x["key"] === "render.encoder")!;
+    assert.equal(typeof enc["explain"], "string");
+    assert.deepEqual([enc["type"], enc["allowed"]], ["string", ["auto", "nvenc", "videotoolbox", "qsv", "cpu"]]);
+    assert.equal(listed.find((x) => x["key"] === "preview.proxyHeight")!["min"], 144);
     const explain = await runCli(sb, ["settings", "explain", "render.encoder"]);
     assert.match(explain.stdout, /^render\.encoder: .+\n\s+current: auto \(default\)/);
     assert.match(explain.stdout, /one of: auto, nvenc, videotoolbox, qsv, cpu/);
@@ -101,8 +107,11 @@ describe("cli basics", () => {
   });
 
   it("plugins: list shows cut enabled; disable and enable round-trip", async () => {
-    const list = jsonData(await runCli(sb, ["plugins", "list", "--json"])) as { plugins: { name: string; state: string }[] };
+    const list = jsonData(await runCli(sb, ["plugins", "list", "--json"])) as { plugins: { name: string; state: string; skills: string[] }[] };
     assert.equal(list.plugins.find((p) => p.name === "cut")?.state, "enabled");
+    const skills = list.plugins.find((p) => p.name === "cut")!.skills;
+    assert.equal(skills.length, 1);
+    assert.ok(path.isAbsolute(skills[0]!) && skills[0]!.endsWith(path.join("skills", "cut")), skills[0]);
     assert.match((await runCli(sb, ["plugins", "list"])).stdout, /^cut\s+\S+\s+enabled\s+built-in/m);
     assert.equal((await runCli(sb, ["plugins", "disable", "cut"])).code, 0);
     const off = await runCli(sb, ["cut", "help", "--json"]);

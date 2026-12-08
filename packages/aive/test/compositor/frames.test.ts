@@ -3,7 +3,7 @@ import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { composite, parseHexColor, type CompositeLayer } from "../../src/compositor/composite.ts";
-import { frameFileName, limiter, pictureSource, renderFrame, renderFrames, sampleRange } from "../../src/compositor/frames.ts";
+import { frameFileName, pictureSource, renderFrame, renderFrames, renderSourceFrames, sampleRange, sourceFrameFileName } from "../../src/compositor/frames.ts";
 import { planLayer } from "../../src/compositor/geometry.ts";
 import { openVideoReader } from "../../src/compositor/reader.ts";
 import { resolveMediaPath } from "../../src/core/media-path.ts";
@@ -191,10 +191,10 @@ test("renderFrame: media info from older imports (no stream facts) is probed fro
   assert.equal(num(await renderFrame(dir, project, 0)), 30);
 });
 
-test("renderFrame: MEDIA_MISSING, MEDIA_UNKNOWN, TRANSFORM_INVALID", async () => {
+test("renderFrame: MEDIA_NOT_FOUND, MEDIA_UNKNOWN, TRANSFORM_INVALID", async () => {
   const project = reordered();
   project.media["m1"]!.path = "nope/missing.mp4";
-  await assert.rejects(renderFrame(dir, project, 0), (e) => isAiveError(e) && e.code === "MEDIA_MISSING");
+  await assert.rejects(renderFrame(dir, project, 0), (e) => isAiveError(e) && e.code === "MEDIA_NOT_FOUND");
   const other = reordered();
   (other.tracks[0] as VideoTrack).clips[0]!.media = "zz";
   await assert.rejects(renderFrame(dir, other, 0), (e) => isAiveError(e) && e.code === "MEDIA_UNKNOWN");
@@ -247,26 +247,41 @@ test("renderFrames: the first failure stops the rest and is the rejection", asyn
   project.media["gone"] = { path: "nope/missing.mp4" };
   const outDir = join(dir, "fail");
   const times = [0.8, ...Array.from({ length: 30 }, (_, i) => i / 100)];
-  await assert.rejects(renderFrames(dir, project, times, { outDir, concurrency: 1 }), (e) => isAiveError(e) && e.code === "MEDIA_MISSING");
+  await assert.rejects(renderFrames(dir, project, times, { outDir, concurrency: 1 }), (e) => isAiveError(e) && e.code === "MEDIA_NOT_FOUND");
   assert.deepEqual(await readdir(outDir), [], "nothing rendered after the failure");
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(renderFrames(dir, reordered(), [0, 0.1], { outDir, signal: ac.signal }), (e) => isAiveError(e) && e.code === "FFMPEG_ABORTED");
 });
 
-test("limiter: never more than n tasks at once, all of them run", async () => {
-  const limit = limiter(3);
-  let running = 0;
-  let peak = 0;
-  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => limit(async () => {
-    running++;
-    peak = Math.max(peak, running);
-    await new Promise((r) => setTimeout(r, 2));
-    running--;
-    return i;
-  })));
-  assert.equal(peak, 3);
-  assert.deepEqual(results, Array.from({ length: 20 }, (_, i) => i));
+test("renderSourceFrames: the media's own frame at each source time, named by media and time", async () => {
+  const project = reordered(); // the timeline does not matter: pictures come straight from m1
+  const out = join(dir, "source");
+  const times = [1, 0, 0.5];
+  const got = await renderSourceFrames(dir, project, "m1", times, { outDir: out });
+  assert.deepEqual(got.map((r) => r.t), times);
+  assert.deepEqual(got.map((r) => r.path.slice(out.length + 1)), ["media-m1-000001000.png", "media-m1-000000000.png", "media-m1-000000500.png"]);
+  assert.equal(sourceFrameFileName("m1", 5400), "media-m1-005400000.png");
+  for (const [i, frame] of [30, 0, 15].entries()) {
+    const raw = join(dir, `src-${i}.rgba`);
+    await runFfmpeg(["-y", "-i", got[i]!.path, "-f", "rawvideo", "-pix_fmt", "rgba", raw]);
+    assert.equal(num(await readFile(raw)), frame, `source time ${times[i]}`);
+  }
+  // same pixels as the timeline frame that shows that source frame (B plays source 1.0 at frame 0)
+  const [timeline] = await renderFrames(dir, project, [0], { outDir: join(dir, "tl") });
+  assert.ok((await readFile(timeline!.path)).equals(await readFile(got[0]!.path)));
+  const [small] = await renderSourceFrames(dir, project, "m1", [0.5], { outDir: out, width: 16 });
+  assert.equal((await readFile(small!.path)).readUInt32BE(16), 16);
+});
+
+test("renderSourceFrames: unknown media, no video, time past the end, bad time", async () => {
+  const project = reordered();
+  const dur = info.duration;
+  await assert.rejects(renderSourceFrames(dir, project, "m9", [0]), (e) => isAiveError(e) && e.code === "MEDIA_UNKNOWN");
+  await assert.rejects(renderSourceFrames(dir, project, "m1", [0, dur + 1]), (e) => isAiveError(e) && e.code === "TIME_BEYOND_MEDIA" && e.hint.includes("before"));
+  await assert.rejects(renderSourceFrames(dir, project, "m1", [-1]), (e) => isAiveError(e) && e.code === "TIME_INVALID");
+  project.media["m1"]!.info = { ...info, hasVideo: false };
+  await assert.rejects(renderSourceFrames(dir, project, "m1", [0]), (e) => isAiveError(e) && e.code === "MEDIA_UNREADABLE");
 });
 
 /** A one-clip project over `mediaId` of `project.media`, `dur` seconds from source 0. */

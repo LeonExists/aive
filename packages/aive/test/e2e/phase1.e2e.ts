@@ -108,11 +108,20 @@ describe("Phase 1 acceptance: trim and reorder a 3-hour source, render, look at 
     assert.equal(m.id, "m1");
     assert.ok(Math.abs(m.duration - 10800) <= 0.05, `duration ${m.duration}`);
     assert.equal(m.normalized, null);
-    assert.equal(m.proxy, null);
+    assert.equal(m.proxy, "skipped");
     const info = (await readProject()).media["m1"]!.info!;
     assert.equal(info.vfr, false);
     assert.ok(Math.abs(info.duration - 10800) <= 0.05);
     t.diagnostic(`import took ${timings.find(([l]) => l === "import")![1].toFixed(2)} s`);
+  });
+
+  it("1b. aive frames --media looks at the source before any clip exists (1:30:00 into the 3-hour file)", async () => {
+    const data = await json(["frames", "--media", "m1", "1:30:00", "--width", "160"], "frames --media");
+    const frames = data["frames"] as { t: number; path: string }[];
+    assert.equal(data["media"], "m1");
+    assert.deepEqual(frames.map((f) => f.t), [5400]);
+    assert.match(frames[0]!.path, /media-m1-005400000\.png$/);
+    assert.equal((await readFile(frames[0]!.path)).readUInt32BE(16), 160);
   });
 
   it("2. editing project.aive.json directly, then validate saves a Manual edit version", async (t) => {
@@ -146,10 +155,10 @@ describe("Phase 1 acceptance: trim and reorder a 3-hour source, render, look at 
     assert.deepEqual(top.map((v) => v.n), [4, 3]);
     assert.match(top[0]!.message, /Moved c3 before c1/);
     assert.equal(top[0]!.why, "test reorder");
-    assert.match(top[1]!.message, /Manual edit of project file/);
+    assert.match(top[1]!.message, /^Manual edit: /);
 
     const changelog = await readFile(join(dir, "aive", "changelog.md"), "utf8");
-    assert.match(changelog, /## v3 .*\nWhat: Manual edit of project file/);
+    assert.match(changelog, /## v3 .*\nWhat: Manual edit: /);
     assert.match(changelog, /## v4 .*\nWhat: Moved c3 before c1.*\nWhy: test reorder/);
   });
 

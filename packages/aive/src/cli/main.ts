@@ -161,7 +161,14 @@ export async function main(argv: string[], cwd: string = process.cwd()): Promise
     }
     const disabled = host.plugins.find((p) => p.name === name && p.state === "disabled" && p.hooks.includes("cli"));
     if (disabled !== undefined) {
-      throw new AiveError("PLUGIN_DISABLED", `Unknown command "${name}".`, `Plugin ${name} provides this command but is disabled: \`aive plugins enable ${name}\``, { command: name, plugin: name });
+      // A plugin list set in the project's settings overrides the global one: enabling must happen there too.
+      let scope = "";
+      try {
+        if (ctx.settings().resolve("plugins.enabled").source === "project") scope = " --project";
+      } catch {
+        // unreadable settings: the global form of the hint is still right
+      }
+      throw new AiveError("PLUGIN_DISABLED", `Unknown command "${name}".`, `Plugin ${name} provides this command but is disabled: \`aive plugins enable ${name}${scope}\``, { command: name, plugin: name });
     }
     const all = ctx.allCommands().map((c) => c.name);
     const guess = closest(name, all);

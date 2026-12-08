@@ -215,7 +215,7 @@ function previousState(all: Version[], n: number): number | null {
 export function undo(dir: string, steps = 1, opts?: VersionOpts): Promise<Version> {
   return serialise(async () => {
     if (!Number.isInteger(steps) || steps < 1) {
-      throw new AiveError("INVALID_STEPS", `Cannot undo ${steps} steps.`, "Pass a whole number of 1 or more.", { steps });
+      throw new AiveError("STEPS_INVALID", `Cannot undo ${steps} steps.`, "Pass a whole number of 1 or more.", { steps });
     }
     const saved = await preserveUnsaved(dir, opts);
     const all = await listVersions(dir);

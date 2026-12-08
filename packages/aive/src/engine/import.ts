@@ -18,8 +18,24 @@ export interface ImportedMedia {
   source: string;
   /** True when the file was already in the project (same fingerprint). */
   reused: boolean;
-  /** For reused entries: the reference changed (regenerated or newly normalised file, refreshed info); the project must be written. */
+  /** For reused entries: the reference changed (regenerated or newly normalised file, refreshed info). */
   changed?: boolean;
+  /**
+   * The preview proxy: "done" (built, or already there), "skipped" (not wanted: proxies are off, or the media has
+   * no video) or "pending" (wanted but not built yet).
+   */
+  proxy: "done" | "skipped" | "pending";
+}
+
+/** A point at which the project holds a consistent state worth saving; see {@link ImportOptions.onCheckpoint}. */
+export interface ImportCheckpoint {
+  id: string;
+  /** "registered": the media entry (path, info, normalized copy) is in the project; "proxy": its proxy was built. */
+  stage: "registered" | "proxy";
+  /** Absolute path of the source file. */
+  source: string;
+  /** The file was already in the project. */
+  reused: boolean;
 }
 
 /** Import steps reported through `onProgress`. */
@@ -33,6 +49,13 @@ export interface ImportOptions {
   proxyHeight: number;
   /** Copy files into `<project>/media/` instead of referencing them in place. */
   copy?: boolean;
+  /**
+   * Called with the working project (the one {@link importMedia} returns, awaited before it goes on) right after a
+   * file is probed and normalised and its entry is in the project (stage "registered"), and again once its proxy
+   * exists (stage "proxy"). Persisting the project here makes a long import resumable: when the process dies during
+   * the (slow) proxy step, the entry is already saved, and importing the same file again builds only the missing proxy.
+   */
+  onCheckpoint?(project: Project, checkpoint: ImportCheckpoint): void | Promise<void>;
   /** Progress per media id and stage, `fraction` in 0..1. */
   onProgress?(id: string, stage: ImportStage, fraction: number): void;
   /** Aborting stops the running ffmpeg and rejects with FFMPEG_ABORTED. */
@@ -134,6 +157,12 @@ async function encodeAtomically(
   }
 }
 
+/** Proxy state of a media entry: whether the file exists, and if not whether one was asked for. */
+async function proxyState(root: string, ref: MediaRef, wanted: boolean): Promise<ImportedMedia["proxy"]> {
+  if (ref.proxy !== undefined && (await exists(join(root, ref.proxy)))) return "done";
+  return wanted && ref.info?.hasVideo === true ? "pending" : "skipped";
+}
+
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
 /**
@@ -141,16 +170,16 @@ const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
  * them into `<project>/media/`, converts variable-frame-rate footage to constant
  * (`.aive/normalized/<id>.mp4`), remuxes video in badly seekable containers (MPEG-TS, MXF, AVI…)
  * into MP4 at the same path (stream copy; re-encode if that fails) and builds preview proxies (`.aive/proxies/<id>.mp4`).
- * Pure with respect to `project`: returns a new object and never writes project.aive.json.
+ * Pure with respect to `project`: returns a new object and never writes project.aive.json (`onCheckpoint` lets the caller do so).
  *
  * The VFR to CFR conversion is a full-resolution, 8-bit software (libx264) re-encode: for a
  * 3-hour 4K phone recording it can take hours. Later phases may use a hardware encoder.
  *
- * Files are processed one after another. If one fails (or `signal` aborts), the error is thrown
- * and the outputs of the files finished before it remain on disk, but the caller gets no project
- * back; running the import again redoes them.
+ * Files are processed one after another: probe, normalise, register (checkpoint), then proxy (checkpoint). If one
+ * fails (or `signal` aborts), the error is thrown and the outputs of the files finished before it remain on disk
+ * (and, with `onCheckpoint`, in the project); running the import again completes what is missing.
  * @throws AiveError MEDIA_NOT_FOUND / MEDIA_UNREADABLE / MEDIA_UNSUPPORTED for bad inputs,
- *   INVALID_PROXY_HEIGHT, FFMPEG_FAILED on conversion errors, FFMPEG_ABORTED when cancelled.
+ *   PROXY_HEIGHT_INVALID, FFMPEG_FAILED on conversion errors, FFMPEG_ABORTED when cancelled.
  */
 export async function importMedia(
   projectDir: string,
@@ -159,7 +188,7 @@ export async function importMedia(
   opts: ImportOptions,
 ): Promise<{ project: Project; imported: ImportedMedia[] }> {
   if (opts.proxies && !(Number.isInteger(opts.proxyHeight) && opts.proxyHeight >= 2 && opts.proxyHeight % 2 === 0)) {
-    throw new AiveError("INVALID_PROXY_HEIGHT", `Proxy height must be an even integer of at least 2, got ${opts.proxyHeight}.`,
+    throw new AiveError("PROXY_HEIGHT_INVALID", `Proxy height must be an even integer of at least 2, got ${opts.proxyHeight}.`,
       "Set a value such as 360 or 540 in the proxy height setting.", { proxyHeight: opts.proxyHeight });
   }
   const root = resolve(projectDir);
@@ -287,6 +316,7 @@ export async function importMedia(
         else if (fresh !== undefined) ref.normalized = fresh;
         if (fresh !== undefined || missingNormalized) {
           // Describe the file that is actually used, keep the original's fingerprint; the old proxy is stale.
+          delete ref.proxy;
           ref.info = (await probeStreams(join(root, ref.normalized!), { fingerprint: fp })).info;
           needProxy = opts.proxies;
         } else if (ref.normalized === undefined) {
@@ -294,14 +324,16 @@ export async function importMedia(
         } else if (legacyInfo) {
           ref.info = (await probeStreams(join(root, ref.normalized), { fingerprint: fp })).info;
         }
+        if (JSON.stringify(ref) !== before) await opts.onCheckpoint?.(next, { id: existingId, stage: "registered", source, reused: true });
         if (needProxy && ref.info?.hasVideo) {
           // The proxy is built from the normalized copy when there is one (it has a single video stream).
           const from = ref.normalized ? join(root, ref.normalized) : source;
           const videoMap = ref.normalized ? "v:0" : String(sp.videoStreamIndex ?? "v:0");
           ref.proxy = await makeProxy(existingId, from, videoMap, ref.info);
+          await opts.onCheckpoint?.(next, { id: existingId, stage: "proxy", source, reused: true });
         }
       }
-      imported.push({ id: existingId, ref, source, reused: true, changed: JSON.stringify(ref) !== before });
+      imported.push({ id: existingId, ref, source, reused: true, changed: JSON.stringify(ref) !== before, proxy: await proxyState(root, ref, opts.proxies) });
       continue;
     }
 
@@ -330,11 +362,14 @@ export async function importMedia(
       // Describe the file that is actually used, but keep the original's fingerprint.
       ref.info = (await probeStreams(proxySource, { fingerprint: fp })).info;
     }
+    // Register before the slow proxy step, so an interrupted import has saved the entry (see onCheckpoint).
+    next.media[id] = ref;
+    await opts.onCheckpoint?.(next, { id, stage: "registered", source, reused: false });
     if (opts.proxies && ref.info?.hasVideo) {
       ref.proxy = await makeProxy(id, proxySource, videoMap, ref.info);
+      await opts.onCheckpoint?.(next, { id, stage: "proxy", source, reused: false });
     }
-    next.media[id] = ref;
-    imported.push({ id, ref, source, reused: false });
+    imported.push({ id, ref, source, reused: false, proxy: await proxyState(root, ref, opts.proxies) });
   }
   return { project: next, imported };
 }

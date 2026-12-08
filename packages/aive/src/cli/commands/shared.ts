@@ -3,15 +3,16 @@
  */
 import path from "node:path";
 import { AiveError } from "../../core/errors.ts";
+import { manualEditMessage } from "../../core/describe-edit.ts";
 import { findProjectDir } from "../../core/paths.ts";
 import type { CommandResult } from "../../core/plugin-api.ts";
 import { readProject, readProjectRaw } from "../../core/project.ts";
 import type { Settings, SettingDef } from "../../core/settings.ts";
 import type { Issue, Project } from "../../core/types.ts";
-import { formatIssues, validateProject } from "../../core/validate.ts";
+import { formatIssues, validateProject, validationError, type PluginValidator } from "../../core/validate.ts";
+export { validationError };
 import { saveVersion, type Version } from "../../core/versions.ts";
 import type { PluginHost } from "../../plugins/host.ts";
-import { VALIDATION_FAILED } from "../output.ts";
 
 /** One line of `aive help`: a core or plugin command. */
 export interface CommandInfo {
@@ -66,15 +67,9 @@ export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** The validation failure error (exit code 2): message lists every issue in the same format as `aive validate`. */
-export function validationError(errors: Issue[], warnings: Issue[]): AiveError {
-  const summary = `The project has ${plural(errors.length, "error")}${warnings.length > 0 ? ` and ${plural(warnings.length, "warning")}` : ""}.`;
-  return new AiveError(
-    VALIDATION_FAILED,
-    `${summary}\n\n${formatIssues([...errors, ...warnings])}`,
-    "Fix the problems in project.aive.json (each one says how), then run `aive validate` again.",
-    { errors, warnings },
-  );
+/** Options for `validateProject`: the enabled plugins' validators, and the installed-but-disabled plugin names (for the hint). */
+export function validationOpts(ctx: CliContext): { plugins: PluginValidator[]; disabledPlugins: string[] } {
+  return { plugins: ctx.host.validators(), disabledPlugins: ctx.host.plugins.filter((p) => p.state === "disabled").map((p) => p.name) };
 }
 
 /** A project ready to act on: validated (when asked), with unsaved manual edits already saved as a version. */
@@ -98,7 +93,7 @@ export async function prepareProject(ctx: CliContext, opts: { why?: string; vali
   let project: Project;
   let warnings: Issue[] = [];
   if (opts.validate) {
-    const result = await validateProject(await readProjectRaw(dir), { plugins: ctx.host.validators() });
+    const result = await validateProject(await readProjectRaw(dir), validationOpts(ctx));
     if (!result.ok || result.project === undefined) throw validationError(result.errors, result.warnings);
     project = result.project;
     warnings = result.warnings;
@@ -110,9 +105,12 @@ export async function prepareProject(ctx: CliContext, opts: { why?: string; vali
   return { dir, project, warnings, manualEditVersion: saved?.n ?? null };
 }
 
-/** Saves a version when the project file was edited by hand since the last one (null when unchanged). */
-export function saveManualEdit(dir: string, message = "Manual edit of project file", why?: string): Promise<Version | null> {
-  return saveVersion(dir, { message, ...(why === undefined ? {} : { why }), source: "auto" });
+/**
+ * Saves a version when the project file was edited by hand since the last one (null when unchanged). Without a
+ * `message` the changelog line says what changed (`Manual edit: c2.at 9→10; c3 added on v1`).
+ */
+export async function saveManualEdit(dir: string, message?: string, why?: string): Promise<Version | null> {
+  return saveVersion(dir, { message: message ?? (await manualEditMessage(dir)), ...(why === undefined ? {} : { why }), source: "auto" });
 }
 
 /** How to show `file` to the user: relative when the CLI runs in the project folder and the file is inside it, else absolute. */
@@ -126,4 +124,21 @@ export function displayPath(ctx: CliContext, projectDir: string, file: string): 
 /** Text of a setting value for humans: arrays as comma lists. */
 export function formatValue(value: unknown): string {
   return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+/**
+ * Runs `fn` with an AbortSignal that fires on Ctrl+C / termination (SIGINT, SIGTERM, and SIGBREAK on Windows), so
+ * long jobs stop their child processes and remove temp files instead of dying mid-write. The handlers are removed
+ * when `fn` settles.
+ */
+export async function withAbortOnSignals<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const onSignal = (): void => stop.abort();
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", ...(process.platform === "win32" ? ["SIGBREAK" as const] : [])];
+  for (const s of signals) process.on(s, onSignal);
+  try {
+    return await fn(stop.signal);
+  } finally {
+    for (const s of signals) process.off(s, onSignal);
+  }
 }

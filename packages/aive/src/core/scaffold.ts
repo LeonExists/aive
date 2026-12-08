@@ -47,7 +47,7 @@ Hard rules Claude never breaks in this project. One per line.
 Steps Claude follows, and where it stops to check with you.
 
 1. Read brief.md, rules.md, style.md and memory.md.
-2. Index the footage (transcripts, scenes, silences).
+2. Look at the footage (\`aive frames --media\`): sample sparsely and ask the user about content (vision index arrives in Phase 2).
 3. Make a rough cut.
 4. **Stop and ask for your check.** Do not continue until you have approved the rough cut.
 5. Add zooms, visuals, music and captions.
@@ -122,7 +122,6 @@ export async function newProject(parentDir: string, name: string, opts: NewProje
     media: {},
     tracks: [
       { id: "v1", kind: "video", clips: [] },
-      { id: "a1", kind: "audio", clips: [] },
     ],
   };
   try {

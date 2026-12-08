@@ -38,7 +38,11 @@ export const pluginsCommand: CoreCommand = {
         const text = plugins
           .map((p) => `${p.name.padEnd(wn)}  ${p.version.padEnd(wv)}  ${p.state.padEnd(ws)}  ${p.source === "builtin" ? "built-in" : "user    "}  ${p.description}${p.reason === undefined ? "" : `\n${" ".repeat(wn + 2)}reason: ${p.reason}`}`)
           .join("\n");
-        return { data: { plugins: plugins.map(({ name, version, description, source, state, reason, hooks, dir }) => ({ name, version, description, source, state, reason: reason ?? null, hooks, dir })) }, text };
+        const skills = ctx.host.skills(); // enabled plugins only
+        const data = plugins.map(({ name, version, description, source, state, reason, hooks, dir }) => ({
+          name, version, description, source, state, reason: reason ?? null, hooks, dir, skills: skills.filter((k) => k.plugin === name).map((k) => k.dir),
+        }));
+        return { data: { plugins: data }, text };
       }
       case "enable":
         await enablePlugin(need("a plugin name"), toggleOpts);

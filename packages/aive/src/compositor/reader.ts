@@ -33,11 +33,6 @@ import { clipSourceTime } from "../core/timeline.ts";
 import { resolveBinaries } from "../engine/ffmpeg.ts";
 import type { LayerPlan } from "./geometry.ts";
 
-/**
- * @deprecated The tolerance now depends on the stream's time base: see {@link selectTolerance}.
- * Kept (with its old value) only so existing imports keep compiling.
- */
-export const SELECT_TOLERANCE = 0.002;
 /** How much earlier each retry seeks when a seek landed after the target (seconds). */
 const SEEK_RETRY_BACKOFF = [3, 30] as const;
 /** Length of the stderr tail kept for error messages. */

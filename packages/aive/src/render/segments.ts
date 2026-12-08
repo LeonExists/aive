@@ -243,7 +243,7 @@ export async function encodeSegment(jobs: SpanJob[], s: VideoSettings, outFile: 
   } catch (err) {
     if (err instanceof EncodeError) throw err;
     if (sourceError) throw sourceError;
-    if (opts.signal?.aborted) throw new AiveError("FFMPEG_ABORTED", "Rendering was cancelled.", "Run the command again; finished segments are reused.");
+    if (opts.signal?.aborted) throw new AiveError("RENDER_ABORTED", "Rendering was cancelled.", "Run the command again; finished segments are reused.");
     if (err instanceof AiveError && err.code === "FFMPEG_FAILED") {
       const tail = typeof err.details?.["stderrTail"] === "string" ? err.details["stderrTail"] : "";
       const why = tail.split("\n").map((l) => l.replace(/^\[[^\]]*\]\s*/, "").trim()).filter(Boolean).slice(0, 2).join("; ");

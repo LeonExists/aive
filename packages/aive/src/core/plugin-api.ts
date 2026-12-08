@@ -5,6 +5,7 @@
  * main module (default `index.ts`) whose default export is an {@link AivePlugin}.
  */
 import type { Issue, Project } from "./types.ts";
+import type { ValidationResult } from "./validate.ts";
 
 /** Hook names a plugin may declare (initial set from SPEC.md §4). */
 export const HOOK_NAMES = [
@@ -50,6 +51,8 @@ export interface PluginContext {
   projectDir?: string;
   /** Read a resolved setting value (core or plugin setting). */
   setting(key: string): unknown;
+  /** Validates a project document with every enabled plugin's checks (what `aive validate` does). Provided by the host. */
+  validate?(doc: unknown): Promise<ValidationResult>;
 }
 
 /** Result of a CLI command: data for `--json`, text for humans. */

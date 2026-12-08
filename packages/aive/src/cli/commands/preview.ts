@@ -1,7 +1,7 @@
 /** `aive preview`: the browser preview server; runs until Ctrl+C. */
 import { AiveError } from "../../core/errors.ts";
 import { numberOption, flag, parseCommandArgs } from "../args.ts";
-import { requireProject, type CoreCommand } from "./shared.ts";
+import { requireProject, validationOpts, withAbortOnSignals, type CoreCommand } from "./shared.ts";
 
 const USAGE = "aive preview [--port <n>] [--no-open]";
 
@@ -19,18 +19,12 @@ export const previewCommand: CoreCommand = {
     }
     const port = numberOption(parsed, "port", USAGE, { integer: true, min: 0 }) ?? (settings.get("preview.port") as number);
     const { startPreview } = await import("../../preview/server.ts");
-    const handle = await startPreview(dir, { port, open: !flag(parsed, "no-open"), plugins: ctx.host.validators(), log: ctx.log });
+    const handle = await startPreview(dir, { port, open: !flag(parsed, "no-open"), ...validationOpts(ctx), log: ctx.log });
 
-    const stopped = new Promise<void>((resolve) => {
-      const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
-      const stop = (): void => {
-        for (const s of signals) process.off(s, stop);
-        resolve();
-      };
-      for (const s of signals) process.on(s, stop);
+    await withAbortOnSignals((signal) => {
+      ctx.emit({ data: { url: handle.url }, text: `Preview running at ${handle.url}\nClick the timeline to set the cursor (\`aive cursor\` shows it). Press Ctrl+C to stop.` });
+      return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
     });
-    ctx.emit({ data: { url: handle.url }, text: `Preview running at ${handle.url}\nClick the timeline to set the cursor (\`aive cursor\` shows it). Press Ctrl+C to stop.` });
-    await stopped;
     await handle.close();
     return null;
   },

@@ -28,11 +28,13 @@ describe("cli flow", () => {
     assert.equal((await cli(["settings", "set", "preview.proxyHeight", "144", "--project"])).code, 0);
     const r = await cli(["import", video, "--json"]);
     assert.equal(r.code, 0, r.stderr);
-    const data = jsonData(r) as { version: number; imported: { id: string; proxy: string; duration: number }[] };
+    const data = jsonData(r) as { version: number; versions: number[]; imported: { id: string; proxy: string; proxyPath: string; duration: number }[] };
     assert.equal(data.imported[0]!.id, "m1");
-    assert.ok(data.imported[0]!.proxy.length > 0);
+    assert.equal(data.imported[0]!.proxy, "done");
+    assert.ok(data.imported[0]!.proxyPath.length > 0);
     assert.ok(Math.abs(data.imported[0]!.duration - 4) < 0.2);
-    assert.equal(data.version, 2);
+    assert.deepEqual(data.versions, [2, 3], "the entry (v2), then its proxy (v3)");
+    assert.equal(data.version, 3);
     assert.match((await cli(["history"])).stdout, /Imported m1 \(test-4s-/);
     await stat(join(dir, (await readProject()).media["m1"]!.proxy!));
 
@@ -51,8 +53,8 @@ describe("cli flow", () => {
     await writeFile(join(dir, "project.aive.json"), `${JSON.stringify(p, null, 2)}\n`);
     const saved = await cli(["validate"]);
     assert.equal(saved.code, 0);
-    assert.match(saved.stdout, /Saved v3: Manual edit of project file/);
-    assert.match((await cli(["history"])).stdout.split("\n")[0]!, /^v3\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+auto\s+Manual edit of project file$/);
+    assert.match(saved.stdout, /Saved v4: Manual edit: output\.background \S+→#101010/);
+    assert.match((await cli(["history"])).stdout.split("\n")[0]!, /^v4\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+auto\s+Manual edit: output\.background /);
     assert.doesNotMatch((await cli(["validate"])).stdout, /Saved/, "unchanged file saves nothing");
   });
 
@@ -61,19 +63,19 @@ describe("cli flow", () => {
     assert.equal(cut.code, 0, cut.stderr);
     assert.equal(JSON.parse(cut.stdout).ok, true);
     const first = (await cli(["history"])).stdout.split("\n")[0]!;
-    assert.match(first, /^v4\s+.*\scli\s+.* — test$/);
+    assert.match(first, /^v5\s+.*\scli\s+.* — test$/);
     const clips = (p: Project): number => p.tracks.reduce((n, t) => n + (t.kind === "graphics" ? 0 : t.clips.length), 0);
     assert.equal(clips(await readProject()), 2);
 
     const undone = await cli(["undo"]);
     assert.equal(undone.code, 0);
-    assert.match(undone.stdout, /Undid 1 edit: the project is back to v3 \(saved as v5\)\./);
+    assert.match(undone.stdout, /Undid 1 edit: the project is back to v4 \(saved as v6\)\./);
     assert.equal(clips(await readProject()), 0);
     const limited = (await cli(["history", "--limit", "2"])).stdout;
-    assert.match(limited, /^v5\s.*\n.*v4 .*\n\(3 older versions not shown/s);
+    assert.match(limited, /^v6\s.*\n.*v5 .*\n\(4 older versions not shown/s);
 
-    const to = await cli(["undo", "--to", "4", "--json"]);
-    assert.equal((jsonData(to) as { restored: number }).restored, 4);
+    const to = await cli(["undo", "--to", "5", "--json"]);
+    assert.equal((jsonData(to) as { restored: number }).restored, 5);
     assert.equal(clips(await readProject()), 2);
     const p = await readProject();
     p.output.background = "#202020";
@@ -87,8 +89,9 @@ describe("cli flow", () => {
   it("frames writes PNGs at the given times", async () => {
     const r = await cli(["frames", "0.5,1.5", "--width", "160", "--json"]);
     assert.equal(r.code, 0, r.stderr);
-    const { frames } = jsonData(r) as { frames: { t: number; frame: number; path: string }[] };
+    const { frames } = jsonData(r) as { frames: { t: number; frame: number; path: string; clips: unknown }[] };
     assert.deepEqual(frames.map((f) => [f.t, f.frame]), [[0.5, 15], [1.5, 45]]);
+    assert.deepEqual(frames.map((f) => f.clips), [[{ id: "c1", track: "v1", media: "m1", srcTime: 0.5 }], [{ id: "c2", track: "v1", media: "m1", srcTime: 2.5 }]]);
     for (const f of frames) {
       const png = await readFile(f.path);
       assert.equal(png.subarray(1, 4).toString(), "PNG");
@@ -107,6 +110,29 @@ describe("cli flow", () => {
 
     const range = jsonData(await cli(["frames", "0-1@4", "--width", "64", "--json"])) as { frames: unknown[] };
     assert.equal(range.frames.length, 4);
+  });
+
+  it("frames --media looks at the source footage by source time", async () => {
+    const r = await cli(["frames", "--media", "m1", "0.5,3.2", "--width", "160", "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    const data = jsonData(r) as { media: string; frames: { t: number; path: string }[] };
+    assert.equal(data.media, "m1");
+    assert.deepEqual(data.frames.map((f) => f.t), [0.5, 3.2]);
+    for (const f of data.frames) {
+      assert.match(f.path, /media-m1-\d{9}\.png$/);
+      assert.equal((await readFile(f.path)).readUInt32BE(16), 160);
+    }
+    const text = (await cli(["frames", "--media", "m1", "0:00.5", "--width", "64"])).stdout.trim();
+    assert.match(text, /^0:00\.500 {2}m1 {2}\.aive[\\/]frames[\\/]media-m1-000000500\.png$/);
+    const range = jsonData(await cli(["frames", "--media", "m1", "0-2@2", "--width", "64", "--json"])) as { frames: unknown[] };
+    assert.equal(range.frames.length, 4);
+
+    const past = await cli(["frames", "--media", "m1", "1:30:00", "--json"]);
+    assert.equal(past.code, 1);
+    const e = (JSON.parse(past.stdout) as { error: { code: string; hint: string } }).error;
+    assert.equal(e.code, "TIME_BEYOND_MEDIA");
+    assert.match(e.hint, /before 0:0[34]\.\d{3}/);
+    assert.equal((JSON.parse((await cli(["frames", "--media", "m9", "0", "--json"])).stdout) as { error: { code: string } }).error.code, "MEDIA_UNKNOWN");
   });
 
   it("frames rejects too many frames, --grid and an invalid project", async () => {
@@ -133,6 +159,15 @@ describe("cli flow", () => {
     assert.equal((await cli(["settings", "get", "preview.proxyHeight"])).stdout.trim(), "144");
     assert.match((await cli(["plugins", "list"])).stdout, /^cut\s+\S+\s+enabled\s/m);
     assert.equal((await cli(["settings", "get", "plugins.cut.ripple"])).code, 0, "plugin settings are known");
+  });
+
+  it("a plugin command disabled at project scope hints at `enable --project`", async () => {
+    assert.equal((await cli(["plugins", "disable", "cut", "--project"])).code, 0);
+    const off = await cli(["cut", "help", "--json"]);
+    assert.equal(off.code, 1);
+    assert.equal((JSON.parse(off.stdout) as { error: { hint: string } }).error.hint, "Plugin cut provides this command but is disabled: `aive plugins enable cut --project`");
+    assert.equal((await cli(["plugins", "enable", "cut", "--project"])).code, 0);
+    assert.equal((await cli(["cut", "help"])).code, 0);
   });
 
   it("doctor --json reports ok", async () => {

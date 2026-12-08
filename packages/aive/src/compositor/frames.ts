@@ -6,9 +6,10 @@
 import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { AiveError } from "../core/errors.ts";
+import { limiter, type Limiter } from "../core/limiter.ts";
 import { resolveMediaPath } from "../core/media-path.ts";
 import { projectPaths } from "../core/paths.ts";
-import { activeAtFrame, clipFrames, frameAt } from "../core/timeline.ts";
+import { activeAtFrame, clipFrames, formatTime, frameAt } from "../core/timeline.ts";
 import type { MediaInfo, Project } from "../core/types.ts";
 import { videoDecoderFor } from "../engine/decoders.ts";
 import { probeStreams } from "../engine/probe.ts";
@@ -92,25 +93,6 @@ export async function pictureSource(project: Project, mediaId: string, file: str
   return pending;
 }
 
-/** Runs at most `n` tasks at a time (FIFO). */
-export type Limiter = <T>(task: () => Promise<T>) => Promise<T>;
-
-/** A {@link Limiter} for `n` concurrent tasks. */
-export function limiter(n: number): Limiter {
-  let running = 0;
-  const queue: Array<() => void> = [];
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (running >= n) await new Promise<void>((resolve) => queue.push(resolve));
-    running++;
-    try {
-      return await task();
-    } finally {
-      running--;
-      queue.shift()?.();
-    }
-  };
-}
-
 /** Options for {@link renderFrame}. */
 export interface RenderFrameOptions {
   /** Aborting stops the decoders; the call rejects with FFMPEG_ABORTED. */
@@ -125,7 +107,7 @@ export interface RenderFrameOptions {
  * Exactly the frame the renderer produces for `index`: each layer is the video reader's frame for the
  * clip's frame `index − clipFrames(rc).first` (see reader.ts for the selection rule).
  * The buffer is **read-only**: it may be a decoder's own buffer (not copied).
- * @throws AiveError MEDIA_UNKNOWN (clip names a media id the project lacks), MEDIA_MISSING,
+ * @throws AiveError MEDIA_UNKNOWN (clip names a media id the project lacks), MEDIA_NOT_FOUND,
  *   TRANSFORM_INVALID, and the reader's errors (FFMPEG_FAILED, FRAME_UNAVAILABLE, FRAME_SEEK_FAILED, FFMPEG_ABORTED).
  */
 export async function renderFrame(projectDir: string, project: Project, index: number, opts: RenderFrameOptions = {}): Promise<Buffer> {
@@ -181,23 +163,37 @@ export function frameFileName(t: number, frame: number): string {
   return `frame-${String(Math.round(t * 1000)).padStart(9, "0")}-f${String(frame).padStart(7, "0")}.png`;
 }
 
+/** PNG name for the source frame of media `mediaId` at source time `t`: `media-<id>-<ms, 9 digits>.png`. */
+export function sourceFrameFileName(mediaId: string, t: number): string {
+  return `media-${mediaId}-${String(Math.round(t * 1000)).padStart(9, "0")}.png`;
+}
+
+/** One picture of a batch: RGBA pixels and the file name to write them to. */
+interface Picture {
+  rgba: Buffer;
+  width: number;
+  height: number;
+  name: string;
+}
+
 /**
- * Renders the frames showing at `times` (seconds) to PNG files (see {@link frameFileName}), results in
- * input order. At most `concurrency` ffmpeg processes run at once. On the first failure the other
- * decoders are stopped, and once all have settled the call rejects with that failure.
- * @throws AiveError TIME_INVALID for negative or non-finite times, plus everything {@link renderFrame} throws.
+ * Runs `one` for every time with at most `concurrency` ffmpeg processes at once, shrinks the picture to
+ * `width` (when given and smaller) and writes it as PNG into `outDir`. Results are the file paths in input order.
+ * On the first failure the other decoders are stopped, and once all have settled the call rejects with that failure.
  */
-export async function renderFrames(projectDir: string, project: Project, times: number[], opts: RenderFramesOptions = {}): Promise<RenderedFrame[]> {
+async function writePictures(
+  times: number[],
+  opts: { outDir: string; width?: number; concurrency?: number; signal?: AbortSignal },
+  one: (t: number, run: { signal: AbortSignal; limit: Limiter }) => Promise<Picture>,
+): Promise<string[]> {
   for (const t of times) {
     if (!Number.isFinite(t) || t < 0) {
       throw new AiveError("TIME_INVALID", `Cannot render a frame at time ${t}.`, "Use times of 0 seconds or more.", { t });
     }
   }
-  const outDir = opts.outDir ?? projectPaths(projectDir).frames;
-  const { width: outWidth, fps } = project.output;
-  const targetW = opts.width !== undefined && opts.width > 0 && opts.width < outWidth ? Math.floor(opts.width) : undefined;
+  const targetW = opts.width !== undefined && opts.width > 0 ? Math.floor(opts.width) : undefined;
   const concurrency = Math.max(1, Math.floor(opts.concurrency ?? DEFAULT_CONCURRENCY));
-  await mkdir(outDir, { recursive: true });
+  await mkdir(opts.outDir, { recursive: true });
 
   const stop = new AbortController();
   const onOuterAbort = (): void => stop.abort();
@@ -206,19 +202,17 @@ export async function renderFrames(projectDir: string, project: Project, times: 
   const limit = limiter(concurrency);
   let failure: { err: unknown } | undefined;
 
-  const results: RenderedFrame[] = new Array<RenderedFrame>(times.length);
+  const results: string[] = new Array<string>(times.length);
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let i = next++; i < times.length && !stop.signal.aborted; i = next++) {
-      const t = times[i]!;
-      const frame = frameAt(t, fps);
       try {
-        let rgba = await renderFrame(projectDir, project, frame, { signal: stop.signal, limit });
-        let { width, height } = project.output;
+        const pic = await one(times[i]!, { signal: stop.signal, limit });
+        let { rgba, width, height } = pic;
         if (targetW !== undefined) ({ data: rgba, width, height } = downscale(rgba, width, height, targetW));
-        const file = path.join(outDir, frameFileName(t, frame));
+        const file = path.join(opts.outDir, pic.name);
         await writeFileAtomic(file, await encodePngAsync(rgba, width, height));
-        results[i] = { t, frame, path: file };
+        results[i] = file;
       } catch (err) {
         failure ??= { err };
         stop.abort();
@@ -234,4 +228,60 @@ export async function renderFrames(projectDir: string, project: Project, times: 
   if (failure) throw failure.err;
   if (stop.signal.aborted) throw new AiveError("FFMPEG_ABORTED", "Rendering frames was cancelled.", "Run the command again.");
   return results;
+}
+
+/**
+ * Renders the frames showing at `times` (seconds) to PNG files (see {@link frameFileName}), results in
+ * input order. At most `concurrency` ffmpeg processes run at once. On the first failure the other
+ * decoders are stopped, and once all have settled the call rejects with that failure.
+ * @throws AiveError TIME_INVALID for negative or non-finite times, plus everything {@link renderFrame} throws.
+ */
+export async function renderFrames(projectDir: string, project: Project, times: number[], opts: RenderFramesOptions = {}): Promise<RenderedFrame[]> {
+  const { width, height, fps } = project.output;
+  const files = await writePictures(times, { ...opts, outDir: opts.outDir ?? projectPaths(projectDir).frames }, async (t, run) => {
+    const frame = frameAt(t, fps);
+    return { rgba: await renderFrame(projectDir, project, frame, run), width, height, name: frameFileName(t, frame) };
+  });
+  return files.map((file, i) => ({ t: times[i]!, frame: frameAt(times[i]!, fps), path: file }));
+}
+
+/** One picture of a media file's own footage, from {@link renderSourceFrames}. */
+export interface RenderedSourceFrame {
+  /** The requested source time in seconds. */
+  t: number;
+  /** The PNG file. */
+  path: string;
+}
+
+/**
+ * Renders the pictures of media `mediaId` itself (not the edit) at `times`, in source seconds, to PNG files named
+ * `media-<id>-<ms>.png` (see {@link sourceFrameFileName}); pictures are the source's display size (rotation applied),
+ * shrunk to `opts.width` when given and smaller. Each is the frame showing at that source time, read exactly like a clip frame.
+ * @throws AiveError MEDIA_UNKNOWN (the project lacks the id), MEDIA_UNREADABLE (no video), TIME_INVALID,
+ *   TIME_BEYOND_MEDIA (a time at or past the media's duration), plus the reader's errors.
+ */
+export async function renderSourceFrames(projectDir: string, project: Project, mediaId: string, times: number[], opts: RenderFramesOptions = {}): Promise<RenderedSourceFrame[]> {
+  const ref = Object.hasOwn(project.media, mediaId) ? project.media[mediaId] : undefined;
+  if (!ref) {
+    throw new AiveError("MEDIA_UNKNOWN", `The project does not list media "${mediaId}".`, `Media ids: ${Object.keys(project.media).join(", ") || "none yet; run \`aive import <file>\`"}.`, { media: mediaId });
+  }
+  if (ref.info?.hasVideo === false) {
+    throw new AiveError("MEDIA_UNREADABLE", `Media "${mediaId}" has no video picture, so there are no frames to look at.`, "Use a video or image file; for audio, `aive vision` and transcripts come in later phases.", { media: mediaId });
+  }
+  const duration = ref.info?.duration;
+  const late = duration === undefined ? undefined : times.find((t) => t >= duration);
+  if (late !== undefined && duration !== undefined) {
+    throw new AiveError("TIME_BEYOND_MEDIA", `Time ${formatTime(late)} is past the end of media "${mediaId}" (${formatTime(duration)} long).`,
+      `Use times before ${formatTime(duration)}.`, { media: mediaId, t: late, duration });
+  }
+  const file = resolveMediaPath(projectDir, ref, "source");
+  const src = await pictureSource(project, mediaId, file);
+  const plan = planLayer(src.size, undefined, src.size);
+  const { size: _size, hasAlpha: _alpha, ...video } = src;
+  const files = await writePictures(times, { ...opts, outDir: opts.outDir ?? projectPaths(projectDir).frames }, async (t, run) => {
+    if (!plan) throw new AiveError("FRAME_UNAVAILABLE", `Media "${mediaId}" has no visible picture.`, "Re-import the file.", { media: mediaId });
+    const rgba = await run.limit(() => readFrameAt({ ...video, path: file, origin: t, index: 0, fps: src.sourceFps ?? 30, plan }, { signal: run.signal }));
+    return { rgba, width: plan.width, height: plan.height, name: sourceFrameFileName(mediaId, t) };
+  });
+  return files.map((path, i) => ({ t: times[i]!, path }));
 }

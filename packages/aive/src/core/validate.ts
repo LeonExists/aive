@@ -7,6 +7,7 @@ import { AiveError } from "./errors.ts";
 import { migrate, parseVersion } from "./migrate.ts";
 import projectSchema from "./schema/project.schema.json" with { type: "json" };
 import { closest, didYouMean } from "./suggest.ts";
+import { formatTime } from "./timeline.ts";
 import { SCHEMA_VERSION, type Clip, type GraphicsItem, type Issue, type Project } from "./types.ts";
 
 /** A plugin as seen by the validator: its block schema and/or extra project checks. */
@@ -354,17 +355,17 @@ function checkClips(project: Project, issues: Issue[]): void {
       let bad = false;
       if (clip.out !== undefined && clip.out <= inPoint) {
         bad = true;
-        issues.push(makeIssue("error", [...base, "out"], `out (${fmtT(clip.out)}) must be greater than in (${fmtT(inPoint)})`, `Set out above ${fmtT(inPoint)}, or lower in below ${fmtT(clip.out)}.`));
+        issues.push(makeIssue("error", [...base, "out"], `out ${formatTime(clip.out)} must be greater than in ${formatTime(inPoint)}`, `Set out above ${formatTime(inPoint)}, or lower in below ${formatTime(clip.out)}.`));
       }
       const info = media?.info;
       if (info !== undefined) {
         if (inPoint >= info.duration) {
           bad = true;
-          issues.push(makeIssue("error", [...base, "in"], `in (${fmtT(inPoint)}) is not before the end of media "${clip.media}" (${fmtT(info.duration)} long)`, `Use an in-point below ${fmtT(info.duration)}.`));
+          issues.push(makeIssue("error", [...base, "in"], `in ${formatTime(inPoint)} is not before the media's end ${formatTime(info.duration)} (media "${clip.media}")`, `Use an in-point below ${formatTime(info.duration)}.`));
         }
         if (clip.out !== undefined && clip.out > info.duration + DURATION_SLACK) {
           bad = true;
-          issues.push(makeIssue("error", [...base, "out"], `out (${fmtT(clip.out)}) is past the end of media "${clip.media}" (${fmtT(info.duration)} long)`, `Use an out-point of at most ${fmtT(info.duration)}.`));
+          issues.push(makeIssue("error", [...base, "out"], `out ${formatTime(clip.out)} is past the media's end ${formatTime(info.duration)} (media "${clip.media}")`, `Use an out-point of at most ${formatTime(info.duration)}.`));
         }
         if (track.kind === "video" && !info.hasVideo) {
           issues.push(makeIssue("error", [...base, "media"], `media "${clip.media}" has no video stream but is on video track "${track.id}"`, "Move the clip to an audio track, or use a media file that contains video."));
@@ -421,26 +422,25 @@ function checkTrackLayout(trackId: string, isVideo: boolean, placed: Placed[], t
   }
 }
 
-/** Fix text for an unknown plugin: leads with the closest known name, if any. */
-function unknownPluginFix(name: string, known: Iterable<string>): string {
-  const enable = `enable it: \`aive plugins enable ${name}\`.`;
-  const near = closest(name, known);
-  return near ? `Did you mean \`${near}\`? Otherwise ${enable}` : `Enable it: \`aive plugins enable ${name}\`.`;
+/** Problem and fix text for a block whose plugin is not enabled: installed but disabled, or not installed at all. */
+function unknownPluginIssue(name: string, enabled: Iterable<string>, disabled: readonly string[]): { problem: string; fix: string } {
+  if (disabled.includes(name)) {
+    return { problem: `plugin "${name}" is installed but disabled`, fix: `Enable it: \`aive plugins enable ${name}\`.` };
+  }
+  const near = closest(name, [...enabled, ...disabled]);
+  return {
+    problem: `plugin "${name}" is not installed`,
+    fix: `${near ? `Did you mean \`${near}\`? Otherwise no` : "No"} plugin named ${name} is installed. It may arrive in a later phase; remove the block for now.`,
+  };
 }
 
-async function checkPlugins(project: Project, plugins: PluginValidator[], issues: Issue[]): Promise<void> {
+async function checkPlugins(project: Project, plugins: PluginValidator[], disabled: readonly string[], issues: Issue[]): Promise<void> {
   const byName = new Map(plugins.map((p) => [p.name, p]));
   for (const block of collectBlocks(project)) {
     const plugin = byName.get(block.plugin);
     if (plugin === undefined) {
-      issues.push(
-        makeIssue(
-          "error",
-          [...block.path, "plugin"],
-          `plugin "${block.plugin}" is not enabled or does not exist`,
-          unknownPluginFix(block.plugin, byName.keys()),
-        ),
-      );
+      const { problem, fix } = unknownPluginIssue(block.plugin, byName.keys(), disabled);
+      issues.push(makeIssue("error", [...block.path, "plugin"], problem, fix));
       continue;
     }
     if (plugin.schema === undefined) continue;
@@ -482,8 +482,10 @@ function result(issues: Issue[], project?: Project): ValidationResult {
 /**
  * Validates a parsed project document: version/migration, JSON Schema, semantic checks,
  * then each plugin's schema and `validate` hook. Never throws for bad input.
+ * `disabledPlugins` names installed plugins that are switched off: a block of one gets the "enable it" fix,
+ * a block of any other unknown plugin the "not installed" fix.
  */
-export async function validateProject(doc: unknown, opts: { plugins?: PluginValidator[] } = {}): Promise<ValidationResult> {
+export async function validateProject(doc: unknown, opts: { plugins?: PluginValidator[]; disabledPlugins?: string[] } = {}): Promise<ValidationResult> {
   const plugins = opts.plugins ?? [];
   if (!isRecord(doc)) {
     return result([makeIssue("error", [], `the project must be a JSON object, but is ${describeValue(doc)}`, `Make the file a JSON object like {"aive": "${SCHEMA_VERSION}", "output": {…}, "media": {}, "tracks": []}.`)]);
@@ -515,7 +517,7 @@ export async function validateProject(doc: unknown, opts: { plugins?: PluginVali
   checkOutput(project, issues);
   checkIds(project, issues);
   checkClips(project, issues);
-  await checkPlugins(project, plugins, issues);
+  await checkPlugins(project, plugins, opts.disabledPlugins ?? [], issues);
   return result(issues, project);
 }
 
@@ -527,4 +529,20 @@ export function formatIssues(issues: Issue[]): string {
       return `${i.severity} at ${i.path}${src}\n  problem: ${i.problem}\n  fix: ${i.fix}`;
     })
     .join("\n\n");
+}
+
+/** Error code of a project that failed validation (the CLI maps it to exit code 2). */
+export const VALIDATION_FAILED = "VALIDATION_FAILED";
+
+const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The validation failure error: the message lists every issue in the format of `aive validate`. */
+export function validationError(errors: Issue[], warnings: Issue[]): AiveError {
+  const summary = `The project has ${count(errors.length, "error")}${warnings.length > 0 ? ` and ${count(warnings.length, "warning")}` : ""}.`;
+  return new AiveError(
+    VALIDATION_FAILED,
+    `${summary}\n\n${formatIssues([...errors, ...warnings])}`,
+    "Fix the problems in project.aive.json (each one says how), then run `aive validate` again.",
+    { errors, warnings },
+  );
 }

@@ -67,7 +67,7 @@ async function check(projectDir: string, id: string, ref: MediaRef): Promise<{ f
 /**
  * Checks every media file the tracks use and returns the project to render (with fresh info for
  * files that changed since import) plus a lookup of the media facts.
- * @throws AiveError MEDIA_UNKNOWN (a clip names a media id the project lacks), MEDIA_MISSING,
+ * @throws AiveError MEDIA_UNKNOWN (a clip names a media id the project lacks), MEDIA_NOT_FOUND,
  *   MEDIA_CHANGED, probe errors.
  */
 export async function prepareMedia(projectDir: string, project: Project): Promise<{ project: Project; media: MediaLookup }> {

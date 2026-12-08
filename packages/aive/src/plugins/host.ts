@@ -20,7 +20,7 @@ import { globalPaths } from "../core/paths.ts";
 import type { AivePlugin, CliCommand, HookName, PluginContext, PluginManifest } from "../core/plugin-api.ts";
 import { checkSettingDefs, loadSettings, type SettingDef } from "../core/settings.ts";
 import type { Project } from "../core/types.ts";
-import type { PluginValidator } from "../core/validate.ts";
+import { validateProject, type PluginValidator } from "../core/validate.ts";
 import { CORE_VERSION } from "../core/version.ts";
 import { BUILTIN_PLUGINS_DIR, NAME_RE, baseStatus, discoverPlugins, errMsg, isRecord, isStringArray, statKind, type DiscoveredPlugin } from "./manifest.ts";
 
@@ -243,8 +243,11 @@ export async function loadPlugins(
   const { projectDir } = opts;
 
   const allDefs: SettingDef[] = [];
+  const loaded: Loaded[] = [];
+  const statuses: PluginStatus[] = [];
   const context = (): PluginContext => ({
     ...(projectDir === undefined ? {} : { projectDir }),
+    validate: (doc) => validateProject(doc, { plugins: loaded.map((l) => l.validator), disabledPlugins: statuses.filter((s) => s.state === "disabled").map((s) => s.name) }),
     setting: (key: string) => {
       try {
         return loadSettings({ projectDir, extraDefs: allDefs }).get(key);
@@ -258,8 +261,6 @@ export async function loadPlugins(
   });
 
   const env: LoadEnv = { ctx: context, owners: new Map(), reserved: opts.reservedCommands ?? RESERVED_COMMANDS, timeoutMs: opts.importTimeoutMs ?? DEFAULT_IMPORT_TIMEOUT_MS };
-  const statuses: PluginStatus[] = [];
-  const loaded: Loaded[] = [];
   for (const d of await discoverPlugins({ builtinDir, userDir })) {
     const status = baseStatus(d, coreVersion);
     statuses.push(status);

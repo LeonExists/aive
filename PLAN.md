@@ -139,4 +139,4 @@ Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models
 ### Wave 6
 - [x] **T14 Acceptance: 3-hour source end to end** · Sonnet 5.5 · deps T11
   - Out: `scripts/make-fixtures.mjs` (3-hour test source in `.dev/fixtures`), `packages/aive/test/e2e/phase1.e2e.test.ts`, README quickstart, `packages/claude-plugin/skills/edit-video/SKILL.md` (Phase 1 subset). Done when: the Phase 1 "done when" passes on this Mac.
-- [~] **Phase review** · Opus 5.5 (spec compliance) + sol 6.2 (compositor/renderer second opinion)
+- [x] **Phase review** · Opus 5.5 (spec compliance) + sol 6.2 (compositor/renderer second opinion)

@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-Phase 1 in progress. All Phase 1 tasks implemented, reviewed and committed (536 unit tests + e2e acceptance). Final Opus phase review running.
+Phase 1 in progress. **Phase 1 complete.** 553 unit tests + 3-hour e2e acceptance pass; CI green on Windows/macOS/Linux, e2e also on Windows. Waiting for the go-ahead for Phase 2.
 
 ## How to resume
 
@@ -29,7 +29,7 @@ Phase 1 in progress. All Phase 1 tasks implemented, reviewed and committed (536 
 | T8 Render pipeline | **Opus 5.5** (critical, builds on subtle reader rules) | Sonnet 5.5 PASS + sol 6.2 FAIL | fixed (source-overwrite guard, audio gaps, colour tags, cache keys, fallback, concurrency), committed |
 | T14a Fixtures, README, edit-video skill | Sonnet 4.6 (worker-sonnet46) | orchestrator | committed |
 | T14b Acceptance e2e (3-hour source) | Sonnet 5.5 (worker-sonnet55) | checked by sol during T8 review | passes: exact frame IDs at every cut, audio follows cuts, committed |
-| Phase review | Opus 5.5 (reviewer-opus55) | — | running |
+| Phase review | Opus 5.5 (reviewer-opus55) | — | Phase 1 done: YES; 4 friction fixes + should-fixes applied (Sonnet 5.5 code, Sonnet 4.6 docs/CI) |
 
 ## How subagents get their model
 

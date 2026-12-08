@@ -30,9 +30,14 @@ source scripts/env.sh          # puts project-local tools on PATH for this shell
 
 node scripts/make-fixtures.mjs # generates .dev/fixtures/long-3h.mp4 and short-20s.mp4
 
-aive new demo
-cd demo
-aive import ../.dev/fixtures/long-3h.mp4
+aive new demo --dir .dev/tmp && cd .dev/tmp/demo
+
+# import can take a few minutes (proxy generation) — run in the background
+aive import /path/to/aive/.dev/fixtures/long-3h.mp4 &
+
+# while it runs, or after: sample source frames before cutting
+aive frames --media m1 0:10:00,1:30:00 --width 640
+
 aive cut rough m1 0:10:00-0:12:00,1:30:00-1:31:30,0:45:00-0:46:00 \
   --why "pick the three strongest segments"
 aive frames 0,2:00,2:01 --width 640
@@ -53,7 +58,8 @@ One JSON file, `project.aive.json`. Claude writes it; `aive validate` checks it.
   "aive": "1.0",
   "output": { "width": 1920, "height": 1080, "fps": 30 },
   "media": {
-    "m1": { "path": "../media/interview.mp4" }
+    // path is absolute when the file is outside the project folder; relative when inside
+    "m1": { "path": "/recordings/interview.mp4" }
   },
   "tracks": [
     {

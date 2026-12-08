@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. Running: T7 redo (Opus), T12 fixes, T11 CLI. Next: T8 render, T14 acceptance, phase review.
+Phase 1 in progress. All Phase 1 tasks implemented, reviewed and committed (536 unit tests + e2e acceptance). Final Opus phase review running.
 
 ## How to resume
 
@@ -22,10 +22,14 @@ Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. R
 | T9 Versions/changelog/scaffold | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (index-loss data safety, editor-like undo), committed |
 | T13 CI (Windows first) | Sonnet 4.6 (worker-sonnet46) | orchestrator + first CI run | committed |
 | T5 Plugin host | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (split into 3 files, import timeout), committed |
-| T7 Compositor v0 + frames | Sonnet 5.5 → **escalated to Opus 5.5** | Sonnet 5.5 + sol 6.2 (second opinion) | both FAIL (frame selection design: random access ≠ sequential, long-frame sources, fps drift, alpha) → redo by Opus in progress |
+| T7 Compositor v0 + frames | Sonnet 5.5 → **Opus 5.5** (escalated after design problems) | Sonnet 5.5 + sol 6.2 ×3 rounds | FAIL, FAIL, FAIL → fixed (frame-exact selection by timestamp, clean-source rule, tolerance), committed |
 | T10 cut plugin | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (no-ripple overlap guard, fuzz vs validator), committed |
-| T12 Preview server | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL (cut preload, end-of-timeline, cursor frame rule) → fixing |
-| T11 CLI | Sonnet 5.5 (worker-sonnet55) | | in progress |
+| T12 Preview server | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL → fixed (cut preload, end frame, cursor rule), committed |
+| T11 CLI | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + should-fixes (--project-dir, settings errors, JSON facts), committed |
+| T8 Render pipeline | **Opus 5.5** (critical, builds on subtle reader rules) | Sonnet 5.5 PASS + sol 6.2 FAIL | fixed (source-overwrite guard, audio gaps, colour tags, cache keys, fallback, concurrency), committed |
+| T14a Fixtures, README, edit-video skill | Sonnet 4.6 (worker-sonnet46) | orchestrator | committed |
+| T14b Acceptance e2e (3-hour source) | Sonnet 5.5 (worker-sonnet55) | checked by sol during T8 review | passes: exact frame IDs at every cut, audio follows cuts, committed |
+| Phase review | Opus 5.5 (reviewer-opus55) | — | running |
 
 ## How subagents get their model
 
@@ -41,7 +45,7 @@ Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. R
 - **Track order:** video tracks composite in array order, first = bottom.
 - **Clip audio:** a clip on a video track also plays its media's audio (unless `muted`), so cuts keep picture and sound together.
 - **Undo semantics:** undo twice = back two edits (versions carry `restored`); undo never deletes history; unsaved manual edits are saved before an undo.
-- **Import references media in place** by default (3-hour sources are huge); `--copy` copies into `media/`. Media paths stored relative with forward slashes.
+- **Import references media in place** by default (3-hour sources are huge); `--copy` copies into `media/`. Media paths: relative inside the project folder, absolute (forward slashes) outside it.
 - **VFR normalisation** targets the nominal frame rate when it is standard, else the nearest standard rate to the average; it is a full-resolution software re-encode (slow for long 4K sources).
 - **Core version** for plugin compatibility is `CORE_VERSION = "1.0.0"`, separate from the npm package version (0.1.0).
 - **Validator** treats a missing `out` with unknown media duration as a warning (run `aive import`), gaps on video tracks as warnings, overlaps as errors.
@@ -54,3 +58,19 @@ Phase 1 in progress. Waves 1–3 mostly done. CI green on Windows/macOS/Linux. R
 - **Clean sources only:** import normalises "unclean" sources (VFR; unusual containers like MPEG-TS; missing or negative timestamps; duration mismatches) into a clean CFR file in `.aive/normalized/`. Clean H.264/H.265 MP4/MOV/MKV/WebM from cameras and phones is used in place. Alpha sources are normalised losslessly (PNG-in-MOV).
 - **Frame rates** are canonical rationals (29.97 → 30000/1001) everywhere: timeline, decoder and encoder.
 - **Zoom limit:** a layer's decoding intermediate is capped at 4× the output frame area; beyond that the transform is rejected.
+- **Render cache:** segments are content-keyed (pixels, encoder args incl. threads, media identity) under `.aive/render-cache`; video segments are kept, audio PCM parts are deleted after a successful render (the AAC is kept). Nothing evicts video segments yet — archive (Phase 5) will.
+- **Encoder fallback** happens only for `render.encoder = auto`; an explicit encoder that fails is an error. A failed hardware encoder is remembered for 7 days.
+- **Scope deferred to later phases (by design):** no rotation/crop transforms (Phase 3 with zoom-pan); no audio extraction for Whisper at import (Phase 2); scalar clip `volume` only, no automation (Phase 3); only the `cli` and `validate` plugin hooks are implemented, other declared hooks are ignored; aspect comes from `output.width/height` (9:16 works, e.g. 1080×1920), `--preset` is ignored with a warning (Phase 4); no `vision`/`transcript`/`audio` settings groups yet; built-in plugins live in the package, user plugins in `AIVE_HOME/plugins`; no AMD AMF/VAAPI encoders; NVENC/QSV untested (no such hardware here or on CI).
+- **Windows development** happens through CI for now (dev scripts are bash); CI runs unit tests on Windows/macOS/Linux and the 3-hour e2e on Windows.
+- **Housekeeping slip, fixed:** early agents ran npm once without `env.sh` (two logs in `~/.npm/_logs`) and wrote one scratch file to `/tmp`; all three were deleted, and a root `.npmrc` now keeps npm's cache and logs in `.dev/` even without `env.sh`.
+
+## Notes for Phase 2+ (from the Phase 1 review, most expensive first)
+
+1. **Per-frame transforms (zoom-pan, reframe):** a layer plan is fixed per span and baked into ffmpeg's crop/scale (`compositor/reader.ts` `readerFilters`, `render/segments.ts` `planSpans`). Keyframed zoom needs `planAt(k)`: decode a capped intermediate per span and crop/resample per frame in a deterministic JS resampler (golden-tested), with keyframes in the cache key. Decide before Phase 3.
+2. **Plugin SDK boundary:** `plugins/cut` imports core via `../../src/core/*`; installed/user plugins can't. Expose project read/write, versions, timeline helpers, ffmpeg and logging through `PluginContext` (or one `aive/sdk` entry) and port cut to it.
+3. **Frame sources:** `LayerJob` is media-only and `spans()` ignores graphics tracks. Introduce a `FrameSource` union (media | component) with alpha and its own cache identity before Chromium components (Phase 4).
+4. **Import as resumable steps** that plugins can extend (`import`/`analyze` hooks: audio extraction, scene detection, vision index keyed by fingerprint).
+5. **Audio:** ducking as an explicit gain envelope (segment-cacheable); loudnorm as measure-then-gain in the AAC pass (PCM parts are deleted after mux).
+6. **Plugin settings:** `plugins.enabled` is a whole list, so a project-scope disable snapshots it; store per-plugin on/off deltas. Add a plugin-block `migrate` hook keyed on plugin version.
+7. **Archive/installer:** tag each `projectPaths` entry as regenerable or kept (one table for archive, restore and the project `.gitignore`); add render-cache eviction (LRU/keep-last-N); Node won't strip types under `node_modules`, so the installer must lay out `src/*.ts` outside it or add a build step.
+8. **Validator:** run semantic checks even when some schema errors exist, to save Claude round trips.

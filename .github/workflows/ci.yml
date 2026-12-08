@@ -59,3 +59,54 @@ jobs:
 
       - name: Test
         run: npm test
+
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      # Cache pinned ffmpeg/ffprobe binaries; key on PLATFORMS table so a bump triggers re-fetch.
+      - uses: actions/cache@v4
+        with:
+          path: .dev/bin
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs') }}
+
+      - name: Fetch binaries
+        run: node scripts/fetch-binaries.mjs
+
+      # Set AIVE_* env vars and point temp dirs into the workspace for all later steps.
+      - name: Set environment
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.dev/tmp"
+          {
+            echo "AIVE_DEV_ROOT=$GITHUB_WORKSPACE"
+            echo "AIVE_HOME=$GITHUB_WORKSPACE/.dev/aive-home"
+            echo "TMPDIR=$GITHUB_WORKSPACE/.dev/tmp"
+            echo "TEMP=$GITHUB_WORKSPACE/.dev/tmp"
+            echo "TMP=$GITHUB_WORKSPACE/.dev/tmp"
+            echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg.exe"
+            echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe.exe"
+          } >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Cache fixture videos; regenerate only when the fixture script changes.
+      - uses: actions/cache@v4
+        with:
+          path: .dev/fixtures
+          key: fixtures-${{ hashFiles('scripts/make-fixtures.mjs') }}
+
+      - name: Make fixtures
+        run: node scripts/make-fixtures.mjs
+
+      - name: E2E tests
+        run: npm run test:e2e

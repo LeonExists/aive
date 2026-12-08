@@ -9,7 +9,7 @@ Clip model: a clip plays source `[in, out)` of a media file at timeline time `at
 
 ## Direct JSON or `aive cut`?
 
-- Single value change (one `out`, one `at`, a volume): edit `project.aive.json` directly, then run `aive validate`.
+- Single value change (one `out`, one `at`, a volume): edit `project.aive.json` directly, then run `aive validate -m "<what changed>" --why "<why>"` to record it. Without `-m`, aive writes a short automatic summary.
 - Anything that shifts several clips (ripple trim, delete a section, reorder, rough cut): use `aive cut`. It does the arithmetic exactly, adds clip ids, and logs the edit as one version.
 - Always pass `--why "<reason>"`. It goes into `changelog.md` next to what changed.
 
@@ -31,7 +31,7 @@ aive cut rough m1 "30:00-30:40" --append --why "add outro"               # after
 
 Notes:
 - `delete` takes timeline times, `rough` takes source times of the media. `trim --in/--out` are source times.
-- Every command except `delete` edits ONE track. A clip's picture and its sound usually sit on two tracks (for example `v1` and `a1`): repeat the edit on the audio clip, or use `delete <a-b> --track v1,a1` (the default `delete` already covers all video and audio tracks). If you limit `--track`, list every linked track, or they drift out of sync.
+- Every command except `delete` edits ONE track. A clip on a **video track carries its own audio** — no separate audio clip is needed. Only use `--track` lists (or repeat the edit on another track) when the project genuinely has extra audio tracks such as background music or voice-overs. The default `delete` already covers all tracks; if you limit `--track`, list every track involved or they drift out of sync.
 - `trim --in` keeps the clip's start `at`: the clip gets shorter from the front and the picture changes at the same timeline time. With ripple, later clips on that track follow the new length.
 - With `--no-ripple`, a trim may not make a clip overlap the next one. That is an error telling you how much room there is; use ripple, or trim by at most that much.
 - `--ripple` / `--no-ripple` are only accepted by `trim`, `remove` and `delete`.

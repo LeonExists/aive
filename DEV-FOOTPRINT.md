@@ -36,4 +36,17 @@ Claude Code itself keeps its session data in `~/.claude`. That is not created by
 
 ## Network
 
-Downloads: `https://nodejs.org/dist/v<version>/` (Node and `SHASUMS256.txt`), `https://ffmpeg.martin-riedl.de/` (ffmpeg and ffprobe release builds), and the npm registry (`npm ci`).
+Downloads:
+- `https://nodejs.org/dist/v<version>/` — Node tarball and `SHASUMS256.txt`
+- `https://ffmpeg.martin-riedl.de/` — ffmpeg and ffprobe release builds (macOS)
+- `https://github.com/GyanD/codexffmpeg/releases/` — ffmpeg builds for Windows (used by CI)
+- `https://github.com/BtbN/FFmpeg-Builds/releases/` — ffmpeg builds for Linux (used by CI)
+- npm registry (`npm ci`)
+
+## Fixtures
+
+`.dev/fixtures/` is created by `scripts/make-fixtures.mjs` (`node scripts/make-fixtures.mjs`). It generates `short-20s.mp4` and `long-3h.mp4` using ffmpeg. The directory is git-ignored.
+
+## Root `.npmrc`
+
+A `.npmrc` file at the project root sets `cache=.dev/cache/npm`, `logs-dir=.dev/cache/npm/_logs`, `update-notifier=false`, and `fund=false`. This ensures npm keeps its cache inside the project folder even when `scripts/env.sh` has not been sourced (for example in CI or a fresh shell).

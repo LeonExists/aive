@@ -119,24 +119,24 @@ Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models
 ### Wave 3
 - [x] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
   - Out: `src/plugins/host.ts`, tests with fixture plugins. Done when: discovery (built-in + user dir), core semver check with a clear reason, enable/disable via `plugins.enabled`, disabled plugins register nothing, plugin schema + settings loaded.
-- [~] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
+- [x] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
   - Out: `src/compositor/{reader,composite,png,frames}.ts`, tests. Done when: frame at time t matches source frame at mapped source time; layering/opacity/offset/fit tested on synthetic buffers; PNGs deterministic (same bytes twice).
 - [x] **T13 CI, Windows first** · Sonnet 4.6 · deps T1
   - Out: `.github/workflows/ci.yml`, Windows/Linux entries in `scripts/fetch-binaries.mjs`. Done when: workflow runs typecheck + tests on windows-latest, macos-latest, ubuntu-latest.
 
 ### Wave 4 (parallel)
-- [ ] **T8 Render pipeline** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T7
+- [x] **T8 Render pipeline** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T7
   - Out: `src/render/{render,segments,audio}.ts`, tests. Done when: trimmed + reordered render has correct duration (±1 frame) and content; audio follows cuts; resumable (second run reuses segments); `--range` works; GPU encoder used when available.
 - [x] **T10 cut plugin** · Sonnet 5.5 · deps T3, T5, T9
   - Out: `plugins/cut/{aive-plugin.json,schema.json,settings.json,index.ts,ops.ts}`, `plugins/cut/skills/cut/SKILL.md`, tests. Done when: trim, split, delete range (ripple), move/reorder, rough cut, pack are pure + tested; CLI subcommands save a version and changelog entry.
-- [~] **T12 Preview server** · Sonnet 5.5 · deps T3, T9
+- [x] **T12 Preview server** · Sonnet 5.5 · deps T3, T9
   - Out: `src/preview/{server,cursor}.ts`, `src/preview/client/{index.html,app.js,style.css}`, tests. Done when: serves client + project API + media with Range; SSE reload on project/md change; timeline click writes `.aive/cursor.json`; shows version + last changelog entry.
 
 ### Wave 5
-- [~] **T11 CLI** · Sonnet 5.5 · deps all above
+- [x] **T11 CLI** · Sonnet 5.5 · deps all above
   - Out: `src/cli/{main,args,output}.ts`, `src/cli/commands/*.ts`, `bin/aive.mjs`, tests. Commands: new, import, validate, save, history, undo, render, frames, preview, cursor, settings get|set|explain|list, plugins list|enable|disable, doctor, help; plugin commands. All with `--json`.
 
 ### Wave 6
-- [ ] **T14 Acceptance: 3-hour source end to end** · Sonnet 5.5 · deps T11
+- [x] **T14 Acceptance: 3-hour source end to end** · Sonnet 5.5 · deps T11
   - Out: `scripts/make-fixtures.mjs` (3-hour test source in `.dev/fixtures`), `packages/aive/test/e2e/phase1.e2e.test.ts`, README quickstart, `packages/claude-plugin/skills/edit-video/SKILL.md` (Phase 1 subset). Done when: the Phase 1 "done when" passes on this Mac.
-- [ ] **Phase review** · Opus 5.5 (spec compliance) + sol 6.2 (compositor/renderer second opinion)
+- [~] **Phase review** · Opus 5.5 (spec compliance) + sol 6.2 (compositor/renderer second opinion)

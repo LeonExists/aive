@@ -221,7 +221,7 @@ export interface TranscriptSegment {
 
 /** Word-timestamped transcript of one media file. */
 export interface Transcript {
-  /** Detected or configured language code, e.g. "en", "de". */
+  /** Detected or configured language code, e.g. "en", "de"; `"none"` when there is nothing to transcribe (no audio track, or no speech found with automatic detection). */
   language: string;
   /** Model used, e.g. "base", "small.en". */
   model: string;

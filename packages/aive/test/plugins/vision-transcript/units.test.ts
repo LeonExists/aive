@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { TranscriptWord } from "../../../src/core/types.ts";
 import { mergeChunks, parseWhisperJson, planChunks, PLUGIN_VERSION, type ChunkData } from "../../../plugins/vision-transcript/transcribe.ts";
-import { buildWindows, chunkSilence, composeWindow, encodeWav, frameLevels, mapWindowWord, parseWav, placeWords, relocateToSound, silentFrames, snapToSound, speechRanges, splitThreshold, wordThreshold, type RawWord } from "../../../plugins/vision-transcript/wav.ts";
+import { buildWindows, chunkSilence, composeWindow, encodeWav, frameLevels, mapWindowWord, parseWav, placeWords, relocateToSound, silenceAround, silentFrames, snapToSound, speechRanges, splitThreshold, wordThreshold, type RawWord } from "../../../plugins/vision-transcript/wav.ts";
 
 /** A whisper token as `-ojf` writes it (times in ms). */
 const tok = (text: string, from: number, to: number, p = 0.9): { text: string; offsets: { from: number; to: number }; p: number } => ({ text, offsets: { from, to }, p });
@@ -163,9 +163,14 @@ test("placeWords: a hallucinated word in silence cannot steal the sound of real 
   assert.deepEqual(low.words.map((w) => [w.w, w.t0, w.t1]), [["A", 1, 1.3], ["B", 1.3, 1.6]], "low confidence in silence: dropped");
   assert.equal(low.changed, 1);
   const high = placeWords([a, b, raw("C", 2.2, 2.5, 0.9)], silent);
-  assert.deepEqual(high.words.map((w) => w.w), ["A", "B", "C"], "confident: kept where whisper put it, not moved onto B's sound");
-  assert.deepEqual([high.words[2]?.t0, high.words[2]?.t1], [2.2, 2.5]);
+  assert.deepEqual(high.words.map((w) => w.w), ["A", "B"], "confident but in a pause with no free sound near: dropped, not kept at whisper's time and not moved onto B's sound");
+  assert.equal(high.changed, 1);
   assert.ok(high.words.every((w, i) => i === 0 || (high.words[i - 1] as RawWord).t1 <= w.t0), "in order");
+  // the same in a short gap (under a second of silence): whisper's time is only a little off, so the word stays
+  const gap = silentFrames(levelsOf([[0.4, false], [0.6, true], [0.5, false], [1, true]]), -55); // quiet 0-0.4, sound 0.4-1.0, quiet 1.0-1.5, sound 1.5-2.5
+  const short = placeWords([raw("A", 0.4, 1.0, 0.9), raw("B", 1.1, 1.4, 0.9)], gap);
+  assert.deepEqual(short.words.map((w) => [w.w, w.t0, w.t1]), [["A", 0.4, 1], ["B", 1.1, 1.4]]);
+  assert.ok(silenceAround(1.1, 1.4, gap) < 1 && silenceAround(2.2, 2.5, silent) >= 1);
   // free sound before a confident silent word: it moves there
   const free = placeWords([raw("A", 1.0, 1.2, 0.9), raw("X", 2.2, 2.5, 0.9)], silent);
   assert.deepEqual([free.words[1]?.w, free.words[1]?.t0 !== undefined && free.words[1].t0 >= 1.2 && free.words[1].t1 <= 1.6], ["X", true]);

@@ -64,7 +64,8 @@ describe("cli basics", () => {
   });
 
   it("later-phase commands say when they arrive", async () => {
-    for (const [cmd, phase] of [["vision", 2], ["style", 3], ["library", 3], ["archive", 5], ["restore", 5], ["uninstall", 5]] as const) {
+    // `vision` is a plugin command now (vision-transcript, Phase 2); the placeholder only shows when that plugin is off.
+    for (const [cmd, phase] of [["style", 3], ["library", 3], ["archive", 5], ["restore", 5], ["uninstall", 5]] as const) {
       const r = await runCli(sb, [cmd, "--json"]);
       assert.equal(r.code, 1);
       const e = (JSON.parse(r.stdout) as { error: { code: string; message: string } }).error;

@@ -29,7 +29,7 @@ export const PLUGIN_VERSION = "1.0.0";
 /** Bumped when chunk results would differ for the same input: old scratch chunks are then ignored. */
 const CHUNK_FORMAT = "c2";
 /** Algorithm version in the cache key: bumped whenever transcripts would differ for the same input. */
-export const ALGORITHM = 2;
+export const ALGORITHM = 3;
 /** Language detection: how many windows may try, and the confidence needed. */
 const MAX_DETECT_TRIES = 3;
 const DETECT_MIN_P = 0.5;

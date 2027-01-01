@@ -1,7 +1,7 @@
 /**
- * Built-in 5×7 bitmap font — no system fonts, no native bindings, fully deterministic.
+ * Built-in 5×7 bitmap font (5×9 for the letters with descenders g, j, p, q, y) — no system fonts, no native bindings, fully deterministic.
  *
- * Each glyph is 5 pixels wide × 7 pixels tall, stored as 7 row-bitmasks (bit 4 = leftmost pixel,
+ * Each glyph is 5 pixels wide × 7 pixels tall, stored as 7 (9 with descender) row-bitmasks (bit 4 = leftmost pixel,
  * 5 bits used per row). Scale factors are positive integers; the rendered glyph occupies
  * `5·scale × 7·scale` pixels. Glyphs are separated by 1 scaled pixel of space.
  *
@@ -15,11 +15,13 @@
 const FONT_W = 5;
 /** Pixels tall (at scale 1) per glyph. */
 const FONT_H = 7;
+/** Extra rows below the baseline for the descenders of g, j, p, q and y (those glyphs have `FONT_H + DESCENT` rows). */
+const DESCENT = 2;
 /** Gap between adjacent glyphs, in scaled pixels. */
 const GLYPH_GAP = 1;
 
 /** Seven row bitmasks; bit 4 (0x10) = leftmost pixel, bits 4..0 = columns 0..4. */
-type Glyph = readonly [number, number, number, number, number, number, number];
+type Glyph = readonly number[];
 
 /* -------------------------------------------------------------------------- */
 /* Glyph table                                                                  */
@@ -103,28 +105,25 @@ const GLYPHS: Readonly<Record<string, Glyph>> = {
   "Y": [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
   "Z": [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
 
-  // --- Lower-case a–z (letters with descenders use all 7 rows) ---
+  // --- Lower-case a–z (g, j, p, q, y have two extra rows for their descenders) ---
   "a": [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
   "b": [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
   "c": [0x00, 0x00, 0x0E, 0x11, 0x10, 0x11, 0x0E],
   "d": [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
   "e": [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
   "f": [0x06, 0x09, 0x08, 0x1E, 0x08, 0x08, 0x08],
-  // g: round body + closed descender; starts with top arc (distinct from 9 which has open tail)
-  "g": [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x11, 0x0E],
+  // g, j, p, q, y: 9 rows (x-height bowl in rows 2-6, descender in rows 7-8); p has no stem above the x-height, so it is not a P
+  "g": [0x00, 0x00, 0x0F, 0x11, 0x11, 0x11, 0x0F, 0x01, 0x0E],
   "h": [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
   "i": [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
-  // j: dot + stem + descender turning left
-  "j": [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+  "j": [0x02, 0x00, 0x06, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
   "k": [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
   "l": [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
   "m": [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
   "n": [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
   "o": [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
-  // p: stem at top, bowl at x-height (rows 2–4), descender rows 5–6; distinct from P whose bowl is at cap height
-  "p": [0x10, 0x10, 0x1E, 0x11, 0x1E, 0x10, 0x10],
-  // q: mirror of p
-  "q": [0x01, 0x01, 0x0F, 0x11, 0x0F, 0x01, 0x01],
+  "p": [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x1E, 0x10, 0x10],
+  "q": [0x00, 0x00, 0x0F, 0x11, 0x11, 0x11, 0x0F, 0x01, 0x01],
   "r": [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
   "s": [0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E],
   "t": [0x04, 0x04, 0x1F, 0x04, 0x04, 0x04, 0x03],
@@ -132,8 +131,7 @@ const GLYPHS: Readonly<Record<string, Glyph>> = {
   "v": [0x00, 0x00, 0x11, 0x11, 0x0A, 0x0A, 0x04],
   "w": [0x00, 0x00, 0x11, 0x15, 0x15, 0x15, 0x0A],
   "x": [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
-  // y: two arms converge then descend to lower-left
-  "y": [0x11, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+  "y": [0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x0F, 0x01, 0x0E],
   "z": [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
 };
 
@@ -152,14 +150,15 @@ function glyphFor(ch: string): Glyph {
 /**
  * Computes the pixel dimensions of `text` rendered at integer `scale`.
  * Width is `n × (FONT_W + gap) × scale − gap × scale` (no trailing gap).
- * Height is always `FONT_H × scale`.
+ * Height is `FONT_H × scale`, plus `DESCENT × scale` when the text has a descender (g, j, p, q, y).
  */
 export function measureText(text: string, scale: number): { width: number; height: number } {
   const s = Math.max(1, Math.round(scale));
+  const rows = FONT_H + ([...text].some((ch) => (GLYPHS[ch]?.length ?? FONT_H) > FONT_H) ? DESCENT : 0);
   if (text.length === 0) return { width: 0, height: FONT_H * s };
   return {
     width: (text.length * (FONT_W + GLYPH_GAP) - GLYPH_GAP) * s,
-    height: FONT_H * s,
+    height: rows * s,
   };
 }
 
@@ -217,7 +216,7 @@ export function drawText(
   for (let ci = 0; ci < text.length; ci++) {
     const glyph = glyphFor(text[ci]!);
     const cx = x + ci * (FONT_W + GLYPH_GAP) * s;
-    for (let row = 0; row < FONT_H; row++) {
+    for (let row = 0; row < glyph.length; row++) {
       const bits = glyph[row]!;
       for (let col = 0; col < FONT_W; col++) {
         if (!((bits >> (FONT_W - 1 - col)) & 1)) continue;

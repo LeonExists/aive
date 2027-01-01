@@ -2,7 +2,9 @@
  * Index scan (SPEC §3.5): shot boundaries and index thumbnails from ONE decode pass.
  *
  * ffmpeg decodes the proxy (or the source) in software, scales each frame down, runs `scdet` on every frame
- * (events arrive as stderr lines) and emits frames at a scan rate as raw RGBA on stdout. Frames the index needs
+ * (events arrive as stderr lines) and emits frames at a scan rate as raw RGBA on stdout. The frames are picked with `select`
+ * (the first frame at or after each slot), not resampled with `fps`, so every thumbnail is a real source frame and is
+ * labelled with its real presentation time (`showinfo`); `fps` would repeat or shift frames by up to a slot. Frames the index needs
  * (one per 1/baseFps seconds and the first frame just after each shot start) are encoded to PNG; the rest are
  * dropped on the fly, so a 3-hour source needs no disk or memory beyond the thumbnails themselves.
  *
@@ -43,6 +45,8 @@ export interface ScanOptions {
   thumbWidth: number;
   /** Defaults to `ctx.signal`. */
   signal?: AbortSignal;
+  /** ffmpeg decoder and filter threads (not part of the cache key); default: ffmpeg's own choice. */
+  threads?: number;
 }
 
 /** One index thumbnail: a PNG file at source time `t` belonging to shot number `shot`. */
@@ -60,7 +64,7 @@ export interface ScanResult {
 }
 
 /** Version of the scan algorithm, part of the cache parameters: bump it when results would change. */
-const ALGORITHM = 1;
+const ALGORITHM = 2;
 /** Shots shorter than this (seconds) are flashes and are merged into the previous shot. */
 export const MIN_SHOT_SECONDS = 0.5;
 /** Lowest scan rate (frames per second): 4 per second guarantees a frame 0.1-0.35 s into even a 0.5 s shot. */
@@ -88,6 +92,12 @@ export interface SceneEvent {
 export function parseSceneLine(line: string): SceneEvent | undefined {
   const m = /lavfi\.scd\.score:\s*([\d.]+),\s*lavfi\.scd\.time:\s*([\d.]+)/.exec(line);
   return m ? { t: Number(m[2]), score: Number(m[1]) } : undefined;
+}
+
+/** Parses an ffmpeg `showinfo` stderr line into the emitted frame's index and its real presentation time. */
+export function parseFrameLine(line: string): { n: number; t: number } | undefined {
+  const m = /Parsed_showinfo_\d+ @ [^\]]+\]\s+n:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*(-?[\d.]+)/.exec(line);
+  return m ? { n: Number(m[1]), t: Number(m[2]) } : undefined;
 }
 
 /** Mean absolute difference (0-255) of the RGB channels of two equally sized RGBA buffers. */
@@ -292,10 +302,12 @@ export async function scan(ctx: PluginContext, media: ScanMedia, opts: ScanOptio
         else aive.log(`scan ${media.id}: no frame for the shot starting at ${last.t.toFixed(2)} s, it gets no start thumbnail.`);
       }
     };
+    // Frames are picked by `select` (the first frame at or after each 1/scanFps slot), so each keeps its real presentation
+    // time; `showinfo` reports it on stderr, a different pipe than the pixels. A frame waits in `queue` until its time is known.
     let frameIndex = 0;
-    const onFrame = (buf: Buffer): void => {
-      const i = frameIndex++;
-      const t = i / scanFps;
+    const framePts = new Map<number, number>();
+    const queue: { i: number; buf: Buffer }[] = [];
+    const processFrame = (i: number, buf: Buffer, t: number): void => {
       ring.push({ t, buf });
       if (i === gridIndex) {
         gridNames.add(save(t, buf));
@@ -304,6 +316,20 @@ export async function scan(ctx: PluginContext, media: ScanMedia, opts: ScanOptio
       }
       settle(t - EVENT_LAG);
       while (ring.length > 0 && ring[0]!.t < t - EVENT_LAG - 2) ring.shift();
+    };
+    /** Processes queued frames whose time is known (all of them at the end, falling back to the slot time). */
+    const pump = (final = false): void => {
+      for (let q = queue[0]; q !== undefined; q = queue[0]) {
+        const t = framePts.get(q.i) ?? (final ? q.i / scanFps : undefined);
+        if (t === undefined) return;
+        queue.shift();
+        framePts.delete(q.i);
+        processFrame(q.i, q.buf, t);
+      }
+    };
+    const onFrame = (buf: Buffer): void => {
+      queue.push({ i: frameIndex++, buf });
+      pump();
     };
 
     let cur = Buffer.allocUnsafe(frameBytes);
@@ -333,18 +359,25 @@ export async function scan(ctx: PluginContext, media: ScanMedia, opts: ScanOptio
     const origin = absolute ? `PTS-${info.startTime}/TB` : "PTS-STARTPTS";
     // Decode the source's colours like the compositor does (the matrix import chose); a proxy carries its own tags.
     const matrix = media.proxy === undefined && info.colorMatrix !== undefined ? `:in_color_matrix=${info.colorMatrix}` : "";
-    const graph = `setpts=${origin},scale=${w}:${h}:flags=area${matrix},setsar=1,format=rgba,scdet=threshold=${opts.sceneThreshold}:sc_pass=0,fps=${scanFps}`;
+    const graph = `setpts=${origin},scale=${w}:${h}:flags=area${matrix},setsar=1,format=rgba,scdet=threshold=${opts.sceneThreshold}:sc_pass=0,select='gte(t,selected_n/${scanFps})',showinfo`;
     aive.progress(label, 0);
-    await aive.ffmpeg.run([...(absolute ? ["-copyts"] : []), "-i", input, "-map", videoMap, "-an", "-sn", "-dn", "-vf", graph, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], {
+    const threads = opts.threads !== undefined && opts.threads >= 1 ? ["-threads", String(opts.threads), "-filter_threads", String(opts.threads)] : [];
+    await aive.ffmpeg.run([...threads, ...(absolute ? ["-copyts"] : []), "-i", input, "-map", videoMap, "-an", "-sn", "-dn", "-vf", graph, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], {
       ...(signal === undefined ? {} : { signal }),
       onStdoutChunk: onChunk,
       onStderrLine: (line) => {
         const e = parseSceneLine(line);
         if (e !== undefined && (events.length === 0 || e.t > events[events.length - 1]!.t + 1e-6)) events.push(e);
+        const f = parseFrameLine(line);
+        if (f !== undefined) {
+          framePts.set(f.n, f.t);
+          pump();
+        }
       },
       onProgress: (s) => aive.progress(label, duration > 0 ? Math.min(0.99, s / duration) : 0),
     });
     if (frameIndex === 0) throw aive.error("SCAN_NO_FRAMES", `ffmpeg decoded no video frames from ${input}.`, "The file may be damaged; re-import it.", { input });
+    pump(true);
     settle(Infinity);
     await Promise.all(writes);
     if (failure !== undefined) throw failure;
@@ -353,7 +386,7 @@ export async function scan(ctx: PluginContext, media: ScanMedia, opts: ScanOptio
     // --- shots and thumbnails --------------------------------------------------------------------------------------
     const cuts = events.filter((e) => e.keep === true);
     const { shots, kept } = buildShots(cuts, duration);
-    const shotAt = (t: number): number => (shots.find((s) => t >= s.t0 && t < s.t1) ?? shots[shots.length - 1]!).n;
+    const shotAt = (t: number): number => (shots.find((s) => t >= s.t0 - 0.0005 && t < s.t1 - 0.0005) ?? shots[shots.length - 1]!).n;
     const needed = new Set<string>(gridNames);
     for (const ev of kept) {
       const name = ev >= 0 ? cuts[ev]!.name : undefined;

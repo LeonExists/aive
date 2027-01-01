@@ -101,6 +101,28 @@ describe("scan on the talk fixture", { skip: haveTalk ? false : "run `node scrip
     assert.equal(fs.existsSync(path.join(analysisDir(tmp, "m1"), "thumbs.partial")), false);
   });
 
+  test("every thumbnail shows the shot it is labelled with, also right at a cut (real frame times, not fps slots)", async () => {
+    const ctx = testContext({ projectDir: tmp });
+    const r = await scan(ctx, await mediaFor(ctx, TALK), { ...OPTS, baseFps: 1 }); // a grid frame lands on every cut
+    const corner = (file: string): number[] => {
+      const { data, width } = ctx.aive.frames.decodePng(fs.readFileSync(file));
+      const i = (5 * width + 5) * 4;
+      return [data[i]!, data[i + 1]!, data[i + 2]!];
+    };
+    const reference = new Map<number, number[]>(); // shot -> background colour of its last thumbnail (deep inside the shot)
+    for (const th of r.thumbs) reference.set(th.shot, corner(th.path));
+    assert.equal(reference.size, 6);
+    for (const th of r.thumbs) {
+      const c = corner(th.path);
+      const ref = reference.get(th.shot)!;
+      assert.ok(c.every((v, k) => Math.abs(v - ref[k]!) <= 12), `thumbnail at ${th.t} is labelled shot ${th.shot} but shows ${c} instead of ${ref}`);
+    }
+    for (const sc of truth.scenes.slice(1)) {
+      const near = r.thumbs.filter((th) => Math.abs(th.t - sc.t0) < 0.5);
+      assert.ok(near.length >= 2, `thumbnails around the cut at ${sc.t0}: ${near.map((x) => x.t).join(", ")}`);
+    }
+  });
+
   test("proxy scan gives the same shots; a cached rerun is instant; changed parameters recompute", async () => {
     const ctx = testContext({ projectDir: tmp });
     const proxy = path.join(tmp, "proxy.mp4");
@@ -123,9 +145,9 @@ describe("scan on the talk fixture", { skip: haveTalk ? false : "run `node scrip
     const shotsBefore = fs.readFileSync(shotsFile, "utf8");
     const wider = await scan(ctx, media, { ...OPTS, baseFps: 0.2, thumbWidth: 96 });
     assert.equal(fs.readFileSync(shotsFile, "utf8"), shotsBefore, "thumbnail settings never rewrite the shots entry");
-    assert.deepEqual(JSON.parse(shotsBefore).meta.params, { v: 1, sceneThreshold: 10, source: "proxy" });
+    assert.deepEqual(JSON.parse(shotsBefore).meta.params, { v: 2, sceneThreshold: 10, source: "proxy" });
     const thumbsMeta = JSON.parse(fs.readFileSync(path.join(analysisDir(tmp, "m1"), "thumbs.json"), "utf8")).meta;
-    assert.deepEqual(thumbsMeta.params, { v: 1, sceneThreshold: 10, baseFps: 0.2, thumbWidth: 96, source: "proxy" });
+    assert.deepEqual(thumbsMeta.params, { v: 2, sceneThreshold: 10, baseFps: 0.2, thumbWidth: 96, source: "proxy" });
     assert.equal(wider.thumbs.length, more.thumbs.length);
     assert.equal(pngWidth(wider.thumbs[0]!.path), 96, "another thumb width recomputes");
     // Scanning the source instead of the proxy is a different cache key.

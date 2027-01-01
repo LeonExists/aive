@@ -2,5 +2,8 @@
   "name": "vision-transcript",
   "version": "1.0.0",
   "core": "^1.0.0",
-  "description": "Transcript (local Whisper, word timestamps) and vision index of imported media."
+  "description": "Transcript (local Whisper, word timestamps) and vision index of imported media.",
+  "main": "index.ts",
+  "settings": "settings.json",
+  "hooks": ["cli", "import"]
 }

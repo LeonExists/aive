@@ -233,6 +233,18 @@ export function relocateToSound(t0: number, _t1: number, silent: Uint8Array, aft
   return null;
 }
 
+/** A pause at least this long (seconds) around a word makes a confident word without sound to stand on a false one. */
+const LONG_SILENCE_SECONDS = 1;
+
+/** Length in seconds of the unbroken silence that contains the span `t0`-`t1` (extended to both sides). */
+export function silenceAround(t0: number, t1: number, silent: Uint8Array): number {
+  let a = Math.max(0, Math.floor(t0 / FRAME_SECONDS));
+  let b = Math.min(silent.length, Math.max(a + 1, Math.ceil(t1 / FRAME_SECONDS)));
+  while (a > 0 && silent[a - 1] === 1) a--;
+  while (b < silent.length && silent[b] === 1) b++;
+  return (b - a) * FRAME_SECONDS;
+}
+
 /** A word as whisper gave it, in chunk time, with the whisper segment it came from. */
 export interface RawWord {
   w: string;
@@ -245,9 +257,10 @@ export interface RawWord {
 /**
  * Places whisper's words (in run order) on the sound of the chunk: tightens them ({@link snapToSound}); a word wholly in
  * silence is dropped when its confidence is low, else moved onto free sound before it (after the end of the words placed
- * so far) or, if there is none, kept as it was, and dropped after all if that puts it before the end of the words placed.
+ * so far); when there is no such sound it is dropped too if the pause around it lasts at least a second (a word claimed
+ * in the middle of a long pause, e.g. "finding." at 135.77 in a 3 s pause, has no sound to stand on) and else kept as it was.
  * Other words may overlap the previous one a little (whisper's times are rough); merging the chunks trims those.
- * `changed` counts words dropped, moved or kept despite silence, so the caller can tell a bad silence map from a good one.
+ * `changed` counts words dropped or moved because of silence, so the caller can tell a bad silence map from a good one.
  */
 export function placeWords(raw: RawWord[], silent: Uint8Array): { words: RawWord[]; changed: number } {
   const words: RawWord[] = [];
@@ -259,7 +272,11 @@ export function placeWords(raw: RawWord[], silent: Uint8Array): { words: RawWord
     if (fit === null) {
       changed++;
       if (r.p < SILENT_WORD_P) continue;
-      fit = relocateToSound(r.t0, r.t1, silent, prevEnd) ?? { t0: r.t0, t1: r.t1 };
+      const moved = relocateToSound(r.t0, r.t1, silent, prevEnd);
+      // A confident word in a long pause with no free sound near: whisper's time would be a lie, drop it. In a short
+      // gap its time is only a little off (whisper's times are rough), so it stays where whisper put it.
+      if (moved === null && silenceAround(r.t0, r.t1, silent) >= LONG_SILENCE_SECONDS) continue;
+      fit = moved ?? { t0: r.t0, t1: r.t1 };
       if (fit.t0 < prevEnd) continue; // would sit on words already placed
     } else if (fit.t0 < prevStart) {
       fit = { t0: prevStart, t1: Math.max(fit.t1, prevStart) }; // keep the order

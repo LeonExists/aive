@@ -3,6 +3,7 @@
  * Pure functions over RGBA buffers; the same pixels always give the same bytes (same zlib build).
  */
 import zlib from "node:zlib";
+import { AiveError } from "../core/errors.ts";
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DEFLATE = { level: 6 } as const;
@@ -65,6 +66,106 @@ export function encodePngAsync(rgba: Buffer, width: number, height: number): Pro
   return new Promise((resolve, reject) => {
     zlib.deflate(raw, DEFLATE, (err, idat) => (err ? reject(err) : resolve(assemble(idat, width, height))));
   });
+}
+
+/** Largest picture {@link decodePng} accepts, in pixels (64 megapixels). */
+const MAX_DECODE_PIXELS = 64_000_000;
+
+/** Error for a PNG that is damaged or in a format {@link decodePng} does not read. */
+function pngError(message: string): AiveError {
+  return new AiveError("PNG_UNSUPPORTED", message, "aive reads only 8-bit RGB/RGBA PNGs without interlacing (what its own encoder writes); re-create the image.");
+}
+
+/** Reverses PNG filters 0-4 in place on `raw` (scanlines each led by a filter byte); returns the pixel rows without filter bytes. */
+function unfilter(raw: Buffer, stride: number, bpp: number, height: number): Buffer {
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const type = raw[y * (stride + 1)]!;
+    const src = y * (stride + 1) + 1;
+    const dst = y * stride;
+    const up = dst - stride;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? out[dst + i - bpp]! : 0;
+      const b = y > 0 ? out[up + i]! : 0;
+      const c = y > 0 && i >= bpp ? out[up + i - bpp]! : 0;
+      let pred: number;
+      switch (type) {
+        case 0: pred = 0; break;
+        case 1: pred = a; break;
+        case 2: pred = b; break;
+        case 3: pred = (a + b) >> 1; break;
+        case 4: {
+          const p = a + b - c;
+          const pa = Math.abs(p - a);
+          const pb = Math.abs(p - b);
+          const pc = Math.abs(p - c);
+          pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+          break;
+        }
+        default: throw pngError(`PNG row ${y} uses unknown filter type ${type}.`);
+      }
+      out[dst + i] = (raw[src + i]! + pred) & 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Decodes an 8-bit RGB or RGBA PNG (all five filter types, no interlacing) to an RGBA buffer (RGB gets alpha 255).
+ * Meant for the PNGs aive writes itself (thumbnails); anything else (palette, grey, 16-bit, interlaced) is rejected.
+ * @throws AiveError PNG_UNSUPPORTED for a damaged or unsupported file.
+ */
+export function decodePng(png: Buffer): { data: Buffer; width: number; height: number } {
+  if (png.length < 8 || !png.subarray(0, 8).equals(SIGNATURE)) throw pngError("Not a PNG file (bad signature).");
+  let width = 0;
+  let height = 0;
+  let colorType = -1;
+  const idat: Buffer[] = [];
+  let sawEnd = false;
+  for (let off = 8; off + 12 <= png.length && !sawEnd; ) {
+    const len = png.readUInt32BE(off);
+    const type = png.toString("latin1", off + 4, off + 8);
+    if (off + 12 + len > png.length) throw pngError(`PNG is cut off inside its ${type} chunk.`);
+    const data = png.subarray(off + 8, off + 8 + len);
+    if (png.readUInt32BE(off + 8 + len) !== zlib.crc32(png.subarray(off + 4, off + 8 + len))) throw pngError(`PNG ${type} chunk is damaged (CRC mismatch).`);
+    if (type === "IHDR") {
+      if (len !== 13) throw pngError("PNG has a malformed IHDR chunk.");
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9]!;
+      if (data[8] !== 8) throw pngError(`PNG uses ${data[8]}-bit samples; only 8-bit is supported.`);
+      if (colorType !== 2 && colorType !== 6) throw pngError(`PNG colour type ${colorType} is not supported; only RGB (2) and RGBA (6).`);
+      if (data[12] !== 0) throw pngError("Interlaced PNGs are not supported.");
+    } else if (type === "IDAT") idat.push(data);
+    else if (type === "IEND") sawEnd = true;
+    off += 12 + len;
+  }
+  if (colorType < 0) throw pngError("PNG has no IHDR chunk.");
+  if (!sawEnd || idat.length === 0) throw pngError("PNG is cut off (no image data or no IEND).");
+  if (width === 0 || height === 0 || width * height > MAX_DECODE_PIXELS) {
+    throw pngError(`PNG is ${width}x${height}; the largest picture aive decodes is ${MAX_DECODE_PIXELS / 1_000_000} megapixels.`);
+  }
+  const bpp = colorType === 2 ? 3 : 4;
+  const stride = width * bpp;
+  let raw: Buffer;
+  try {
+    // Never inflate more than the header promises (a decompression bomb would otherwise fill memory).
+    raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: Math.max(1, height * (stride + 1)) });
+  } catch (err) {
+    const tooBig = (err as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE";
+    throw pngError(tooBig ? `PNG image data is larger than its ${width}x${height} header allows (damaged or malicious).` : "PNG image data is damaged (cannot be decompressed).");
+  }
+  if (raw.length !== height * (stride + 1)) throw pngError(`PNG image data has ${raw.length} bytes, expected ${height * (stride + 1)} for ${width}x${height}.`);
+  const rows = unfilter(raw, stride, bpp, height);
+  if (bpp === 4) return { data: rows, width, height };
+  const data = Buffer.allocUnsafe(width * height * 4);
+  for (let i = 0, j = 0; i < rows.length; i += 3, j += 4) {
+    data[j] = rows[i]!;
+    data[j + 1] = rows[i + 1]!;
+    data[j + 2] = rows[i + 2]!;
+    data[j + 3] = 255;
+  }
+  return { data, width, height };
 }
 
 /**

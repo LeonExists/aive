@@ -159,7 +159,7 @@ describe("talk fixture with whisper tiny.en", { skip: skipReason }, () => {
     const stored = await base.aive.analysis.readLatestAnalysis<Transcript>(tmp, "m1", "transcript", fixtureInfo.fingerprint);
     assert.deepEqual(stored?.data, first);
     assert.deepEqual(stored?.meta.params, { model: MODEL, language: "auto", chunkSeconds: 600, alg: ALGORITHM });
-    assert.equal(ALGORITHM, 2);
+    assert.equal(ALGORITHM, 3);
     assert.match(stored?.meta.producer ?? "", /^vision-transcript@\d+\.\d+\.\d+$/);
   });
 

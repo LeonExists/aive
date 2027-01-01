@@ -71,6 +71,22 @@ test("measureText: scale is clamped to at least 1", () => {
   assert.equal(m0.height, m1.height);
 });
 
+test("measureText: descender letters (g j p q y) add two rows, others do not", () => {
+  assert.equal(measureText("mp4", 1).height, 9);
+  assert.equal(measureText("mp4", 2).height, 18);
+  assert.equal(measureText("m4", 1).height, 7);
+  for (const ch of "gjpqy") assert.equal(measureText(ch, 1).height, 9, ch);
+});
+
+test("drawText: descenders are drawn below the baseline and lowercase p is not a P", () => {
+  const W = 8; const H = 12;
+  const p = blank(W, H);
+  drawText(p, W, H, 0, 0, "p", { scale: 1, color: [255, 255, 255] });
+  const lit = (buf: Buffer, x: number, y: number): boolean => buf[(y * W + x) * 4] === 255;
+  assert.ok(lit(p, 0, 7) && lit(p, 0, 8), "stem continues below the baseline");
+  assert.ok(!lit(p, 0, 0) && !lit(p, 0, 1), "nothing above the x-height (that would be a P)");
+});
+
 // ── drawText: basic rendering ─────────────────────────────────────────────────
 
 test("drawText: '0' at (0,0) sets some pixels in the buffer", () => {

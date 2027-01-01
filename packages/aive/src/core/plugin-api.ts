@@ -138,6 +138,8 @@ export interface AiveSdk {
     contactSheets: typeof import("../compositor/sheet.ts").renderContactSheets;
     /** Deterministic PNG bytes from an RGBA buffer (compressed off the main thread): `(rgba, width, height)`. */
     encodePng: typeof import("../compositor/png.ts").encodePngAsync;
+    /** Decodes an 8-bit RGB/RGBA PNG (what aive itself writes, e.g. index thumbnails) to RGBA: `(png) => { data, width, height }`. */
+    decodePng: typeof import("../compositor/png.ts").decodePng;
   };
   /** Per-media analysis results, cached by media fingerprint under `.aive/vision/<media-id>/`. */
   analysis: Pick<typeof import("./analysis.ts"), "readAnalysis" | "readLatestAnalysis" | "writeAnalysis" | "deleteAnalysis" | "analysisDir" | "analysisStatus">;

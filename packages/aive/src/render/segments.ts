@@ -202,19 +202,68 @@ async function packetCount(file: string): Promise<number> {
   return Number(out.streams?.[0]?.nb_read_packets ?? NaN);
 }
 
+/** Presentation time (seconds) of the first and last packet of an encoded segment: tells a lost start from a lost end. Diagnostics only. */
+async function packetSpan(file: string): Promise<{ firstPts?: number; lastPts?: number }> {
+  try {
+    const out = (await runFfprobeJson(["-select_streams", "v:0", "-show_entries", "packet=pts_time", file])) as { packets?: Array<{ pts_time?: string }> };
+    const times = (out.packets ?? []).map((p) => Number(p.pts_time)).filter(Number.isFinite);
+    return times.length === 0 ? {} : { firstPts: Math.min(...times), lastPts: Math.max(...times) };
+  } catch {
+    return {};
+  }
+}
+
+/** Times one segment is encoded when the encoder wrote the wrong number of frames (a hardware encoder can lose frames under load, see {@link encodeSegment}). */
+const COUNT_ATTEMPTS = 2;
+
 /** Frames buffered between the compositor and the encoder. */
 const PREFETCH_FRAMES = 2;
 
 /** Thrown when the encoder itself (not a reader) failed: the trigger for the hardware → CPU fallback. */
 export class EncodeError extends AiveError {}
 
+/** Options of {@link encodeSegment}. */
+export interface EncodeSegmentOptions {
+  signal?: AbortSignal;
+  /** Called once per composited frame. Frames of a repeated attempt are not reported again. */
+  onFrame?: () => void;
+  /** Test seam: counts the frames of the encoded file (default: ffprobe packet count). */
+  countFrames?: (file: string) => Promise<number>;
+}
+
 /**
  * Encodes one segment into `outFile` (MP4, video only): raw RGBA frames are piped into one ffmpeg,
  * respecting stdin backpressure. Aborting, or any reader/encoder error, kills all processes and waits
  * for them to exit; the caller removes `outFile`.
+ *
+ * The encoded file must hold exactly one frame per input frame. If it does not, the encoder lost
+ * frames (seen once with VideoToolbox: 896 of 900, never reproduced in ~300 controlled runs, so most
+ * likely the hardware encoder dropping frames under load); the segment is then encoded once more
+ * before the error is raised, so a one-off glitch does not make `auto` abandon the hardware encoder
+ * for the whole render.
  * @throws EncodeError (code ENCODE_FAILED) when the encoder fails; reader errors as they are; FFMPEG_ABORTED.
  */
-export async function encodeSegment(jobs: SpanJob[], s: VideoSettings, outFile: string, opts: { signal?: AbortSignal; onFrame?: () => void } = {}): Promise<void> {
+export async function encodeSegment(jobs: SpanJob[], s: VideoSettings, outFile: string, opts: EncodeSegmentOptions = {}): Promise<void> {
+  let forwarded = 0; // frames already reported, so a second attempt does not count them twice
+  for (let attempt = 1; ; attempt++) {
+    let seen = 0;
+    const onFrame = opts.onFrame && (() => {
+      if (++seen > forwarded) {
+        forwarded = seen;
+        opts.onFrame!();
+      }
+    });
+    try {
+      return await encodeAttempt(jobs, s, outFile, { ...opts, ...(onFrame ? { onFrame } : {}) }, attempt);
+    } catch (err) {
+      const lostFrames = err instanceof EncodeError && err.details?.["written"] !== undefined;
+      if (!lostFrames || attempt >= COUNT_ATTEMPTS || opts.signal?.aborted) throw err;
+    }
+  }
+}
+
+/** One encoder run of {@link encodeSegment}. */
+async function encodeAttempt(jobs: SpanJob[], s: VideoSettings, outFile: string, opts: EncodeSegmentOptions, attempt: number): Promise<void> {
   const ctl = new AbortController();
   const onOuterAbort = (): void => ctl.abort();
   opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
@@ -235,10 +284,10 @@ export async function encodeSegment(jobs: SpanJob[], s: VideoSettings, outFile: 
     await runFfmpeg(args, { stdin: source, signal: ctl.signal });
     if (sourceError) throw sourceError;
     const expected = jobs.reduce((n, j) => n + j.end - j.first, 0);
-    const written = await packetCount(outFile);
+    const written = await (opts.countFrames ?? packetCount)(outFile);
     if (written !== expected) {
       throw new EncodeError("ENCODE_FAILED", `Encoder ${s.encoder.name} wrote ${written} frames instead of ${expected}.`,
-        "Try another encoder (`aive render --encoder cpu`).", { encoder: s.encoder.name, expected, written });
+        "Try another encoder (`aive render --encoder cpu`).", { encoder: s.encoder.name, expected, written, attempt, ...(await packetSpan(outFile)) });
     }
   } catch (err) {
     if (err instanceof EncodeError) throw err;

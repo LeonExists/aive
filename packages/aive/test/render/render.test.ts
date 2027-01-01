@@ -544,6 +544,37 @@ describe("render: encoder fallback", () => {
   });
 });
 
+describe("render: frame-count check", () => {
+  let cpu: EncoderInfo[] = [];
+  before(async () => {
+    cpu = (await detectEncoders()).filter((e) => e.kind === "cpu");
+  });
+  /** A count function that reports `bad` for the first `wrong` calls, then the real count. */
+  const miscount = (wrong: number, bad: number): { count: (file: string) => Promise<number>; calls: () => number } => {
+    let calls = 0;
+    return { count: async (file) => (++calls <= wrong ? bad : countFrames(file)), calls: () => calls };
+  };
+
+  it("a segment that came out one frame short is encoded once more; a second miss is ENCODE_FAILED", async () => {
+    const once = miscount(1, TOTAL - 1);
+    const dir = await projectDir("count-once");
+    const seam: typeof encodeSegment = (jobs, settings, out, o) => encodeSegment(jobs, settings, out, { ...o, countFrames: once.count });
+    const frames: number[] = [];
+    const r = await renderProject(dir, edit(), { encoder: "cpu", quality: "draft", segmentSeconds: 10, encodeSegment: seam, onProgress: (p) => frames.push(p.fraction) });
+    assert.equal(once.calls(), 2, "the segment was encoded twice");
+    assert.equal(await countFrames(r.output), TOTAL);
+    assert.ok(frames.every((f, i) => i === 0 || f >= frames[i - 1]!), "progress never goes back on the retry");
+
+    const always = miscount(9, TOTAL - 4);
+    const failing: typeof encodeSegment = (jobs, settings, out, o) => encodeSegment(jobs, settings, out, { ...o, countFrames: always.count });
+    await assert.rejects(
+      renderProject(await projectDir("count-twice"), edit(), { encoder: "cpu", segmentSeconds: 10, encodeSegment: failing, detectEncoders: async () => cpu }),
+      (e: unknown) => e instanceof EncodeError && e.code === "ENCODE_FAILED" && e.details?.["written"] === TOTAL - 4 && e.details["attempt"] === 2,
+    );
+    assert.equal(always.calls(), 2, "exactly two attempts");
+  });
+});
+
 describe("render: hardware and H.265", () => {
   const darwin = process.platform === "darwin";
   let encoders: EncoderInfo[] = [];
@@ -561,6 +592,23 @@ describe("render: hardware and H.265", () => {
       assert.equal(v.codec_tag_string, tag);
       const frames = await decodeFrames(r.output, W, H, FPS, TOTAL);
       assert.equal(frameNumber(frames[45]!, W, H, H - 10), 30, "picture survives");
+    });
+  }
+  for (const [codec, name] of [["h264", "h264_videotoolbox"], ["h265", "hevc_videotoolbox"]] as const) {
+    // Regression: a VideoToolbox segment once came out 896 frames instead of 900. Lengths that are not a GOP
+    // multiple, moving content and every quality must give exactly one packet per frame, with no CPU fallback.
+    it(`VideoToolbox ${codec}: exact frame count for every quality, without fallback`, { skip: !darwin && "macOS only" }, async (t) => {
+      const enc = encoders.find((e) => e.name === name);
+      if (!enc) return t.skip(`${name} not available`);
+      for (const [quality, range] of [["high", [0, 3.5]], ["medium", [0.4, 3.1]], ["draft", [0, 1.1]]] as const) {
+        const dir = await projectDir(`vt-count-${codec}-${quality}`);
+        const r = await renderProject(dir, edit(), { encoder: "videotoolbox", codec, quality, segmentSeconds: 30, range: [...range] });
+        const expected = Math.round(range[1] * FPS) - Math.round(range[0] * FPS);
+        assert.equal(r.encoder, name);
+        assert.equal(r.encoderFallback, undefined, `${quality}: no fallback to the CPU`);
+        assert.equal(r.frames, expected);
+        assert.equal(await countFrames(r.output), expected, `${quality}: frames in the file`);
+      }
     });
   }
   it("libx265 renders hvc1-tagged H.265", async (t) => {

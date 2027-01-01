@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-**Phase 1 complete** (553 unit tests + 3-hour e2e; CI green on Windows/macOS/Linux). **Phase 2: done-when met** (Opus review: YES — Claude found and cleanly cut the phone scene from the docs alone). Closing fixes in progress, then the VideoToolbox frame-count issue.
+**Phase 1 complete** (553 unit tests + 3-hour e2e; CI green on Windows/macOS/Linux). **Phase 2: done-when met** (Opus review: YES — Claude found and cleanly cut the phone scene from the docs alone). Closing fixes committed. Waiting for the go-ahead for Phase 3.
 
 ## How to resume
 
@@ -118,3 +118,4 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 7. **Audio checks in verify** (clicks/clipped words at cuts) with the audio plugin.
 8. **GPU build naming** generic (CUDA/Vulkan on Windows/Linux) for the installer.
 9. Error codes: unify `*_BAD_*` → `*_INVALID` and the four `*_ABORTED` codes.
+- **VideoToolbox frame loss (seen once in review: 896 of 900 frames):** not reproducible in ~330 encodes, with or without load. Mitigation: a segment whose frame count is wrong is encoded once more before `auto` falls back to CPU; the error records first/last packet times for diagnosis. Note: at the current quality settings VideoToolbox files are ~6× larger than libx264 CRF 18 at similar PSNR, so CPU may be the better default for final exports (revisit in Phase 4 export presets).

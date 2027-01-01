@@ -63,4 +63,4 @@ Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed).
 - [x] **P2-T9 Acceptance e2e + CI** · Sonnet 5.5
   - Pipeline e2e on the fixture (transcript words at the right times, shots at the known cuts, silences found, transcript search → cut → verify frames). Whisper in CI.
 - [x] **P2-T10 Content acceptance ("remove the part where I look at my phone")** · Opus 5.5 acting as Claude with the vision subagent, docs only.
-- [~] **Phase review** (verdict YES; closing fixes in progress) · Opus 5.5
+- [x] **Phase review** · Opus 5.5 — verdict YES; closing fixes committed · Opus 5.5

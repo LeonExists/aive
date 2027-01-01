@@ -8,12 +8,17 @@ This is not a dragging-clips editor. The edit lives in `project.aive.json`; Clau
 
 ---
 
-## Status: Phase 1
+## Status: Phase 2
 
-**What works now:** import footage, make a rough cut, trim and reorder clips, see frames of the result, undo, preview in a browser.
+**What works now:**
+- Phase 1: import footage, rough cut, trim, split, reorder, delete ranges, frames of the result, undo, browser preview.
+- Transcript: local Whisper with word timestamps (`aive transcript`, `aive transcript search`), run at import.
+- Shots, contact sheets and a text timeline: `aive vision show` (per shot: what is said, what the picture shows) and `aive vision timeline` (the edit as text).
+- Find by content: `aive vision find "phone"` gives source and timeline ranges and the `aive cut delete` command.
+- Silence and filler-word cutting: `aive silence detect|cut`.
+- A vision subagent for Claude Code that looks at sheets, zooms in and verifies cuts, and returns text only.
 
 **What comes in later phases:**
-- Phase 2: vision index and local Whisper transcript — until then Claude samples frames sparsely and you describe the content.
 - Phase 3: zooms, B-roll images, music, style guide.
 - Phase 4: captions, animated graphics, 9:16 export.
 - Phase 5: full installer/uninstaller, all skills, polish.
@@ -77,7 +82,7 @@ Times are seconds (float, millisecond precision). `in`/`out` are source times; `
 
 ---
 
-## Commands (Phase 1)
+## Commands
 
 All commands accept `--json` for machine-readable output.
 
@@ -103,17 +108,22 @@ All commands accept `--json` for machine-readable output.
 | `aive cut delete <a-b>` | Delete a timeline range on all (or named) tracks |
 | `aive cut move <clip>` | Reorder a clip |
 | `aive cut pack <track>` | Close all gaps on a track |
+| `aive silence detect\|cut` | List or cut pauses and filler words (one undoable version) |
+| `aive transcript [<media>]` | Words with times (source time; `--timeline` for the edit); `search "<phrase>"` |
+| `aive vision show\|timeline\|find` | Text views: per shot, the edit, "the part where ..." |
+| `aive vision index\|describe\|zoom\|verify` | Picture tools used by the vision subagent |
 
 ---
 
 ## How Claude uses it
 
-The Claude plugin lives in `packages/claude-plugin/`. Skills are Markdown files Claude Code loads.
+The Claude Code plugin lives in `packages/claude-plugin/` (manifest, skills, subagent). Try it without installing: `claude --plugin-dir packages/claude-plugin`.
 
-- `packages/claude-plugin/skills/edit-video/SKILL.md` — end-to-end edit workflow for Phase 1.
-- `packages/aive/plugins/cut/skills/cut/SKILL.md` — cut-specific commands.
+- `skills/edit-video/SKILL.md`: the workflow. Read brief, rules, workflow and memory; import (the index runs at import); read the picture as text (`aive vision show`, `aive vision timeline`); cut by content (`aive vision find`, `aive transcript search`, then `aive cut delete ... --why`); tighten pauses; verify; rough cut first, then stop for your check.
+- `agents/vision.md`: the **vision subagent**. Only it looks at images (contact sheets, zooms, cut checks). It stores short descriptions per shot and answers in text, so the main conversation stays small. Frame rates and the token budget come from the `vision.*` settings.
+- `packages/aive/plugins/*/skills/*/SKILL.md`: one skill per aive plugin (`cut`, `silence-filler`, `vision-transcript`). Claude finds them with `aive plugins list --json`.
 
-Each edit command takes `--why "<reason>"`, which lands in `aive/changelog.md` alongside the version number. Claude reads `aive/brief.md`, `rules.md`, `workflow.md` and `memory.md` before touching the project; it never breaks `rules.md`.
+Each edit command takes `--why "<reason>"`, which lands in `aive/changelog.md` alongside the version number. Claude reads `aive/brief.md`, `rules.md`, `workflow.md` and `memory.md` before touching the project; it never breaks `rules.md`, and it gives a recommendation at every decision point.
 
 ---
 

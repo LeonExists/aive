@@ -1,0 +1,9 @@
+{
+  "name": "aive",
+  "version": "0.1.0",
+  "description": "Drive the aive AI-first video editor from Claude Code: the edit-video workflow skill and a vision subagent that looks at footage and returns text.",
+  "author": { "name": "aive" },
+  "homepage": "https://github.com/LeonExists/aive",
+  "repository": "https://github.com/LeonExists/aive",
+  "keywords": ["video", "editing", "aive", "ffmpeg", "transcript"]
+}

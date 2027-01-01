@@ -39,12 +39,14 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 |---|---|---|---|
 | Contracts (SDK, analysis types/store, tools, sheets) | orchestrator (Opus 5.5) | — | written |
 | P2-T0 Plugin SDK, import hook, analysis store | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + SDK gaps fixed (process runner, line/binary stdout, source→timeline, deleteRanges, 2nd Ctrl+C), committed |
-| P2-T1 Whisper toolchain | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + fixes; Metal found to write an OS cache → user chose CPU default; rebuilding CPU/Metal variants + benchmark |
+| P2-T1 Whisper toolchain | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + fixes; Metal writes an OS cache → user chose CPU default + opt-in Metal; committed |
 | P2-T3 Contact sheets + bitmap font | Sonnet 4.6 (worker-sonnet46) | Sonnet 5.5 (reviewer-sonnet55) + orchestrator looked at a real sheet | FAIL (zoom labels truncated, unbounded size) → fixed, committed |
 | P2-T8 Talk fixture | Sonnet 4.6 (worker-sonnet46) | orchestrator (looked at the frames) | phone scene redrawn, weak cut fixed, committed |
-| P2-T2 Transcription | Sonnet 5.5 (worker-sonnet55) | | in progress |
-| P2-T4 Scene detection + frame scan | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | in review |
-| P2-T6 silence-filler plugin | Sonnet 5.5 (worker-sonnet55) | | in progress |
+| P2-T2 Transcription | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL (word relocation could scramble order) → fixed, committed |
+| P2-T4 Scene detection + frame scan | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + fixes (flash handling, backpressure), committed |
+| P2-T6 silence-filler plugin | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) + orchestrator re-check | FAIL (German "er", fillers cut into neighbours) → fixed, committed |
+| CI fixes (Linux ffmpeg pins, Windows paths, fixture font) | orchestrator | CI | committed |
+| P2-T5a vision index, describe, timeline.md, import hook | Sonnet 5.5 (worker-sonnet55) | | in progress (single agent, thermal budget) |
 
 ## How subagents get their model
 

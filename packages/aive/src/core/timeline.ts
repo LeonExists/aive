@@ -131,6 +131,28 @@ export function sourceTime(rc: ResolvedClip, t: Seconds): Seconds {
   return rc.srcIn + (t - rc.start);
 }
 
+/**
+ * Where a source range [t0, t1) of one media file appears on the timeline: one entry per clip of that media that
+ * shows part of it, clipped to the clip's in/out and snapped to the output frame grid (the same rule as
+ * {@link clipFrames}, so a range covering a whole clip maps exactly onto the clip's own edges). Ranges that snap to
+ * nothing are left out. Entries come in {@link resolveClips} order; audio-track clips are included (filter on `track`).
+ * `track` and `clip` are ids; `from`/`to` are timeline seconds.
+ */
+export function sourceToTimeline(project: Project, mediaId: string, t0: Seconds, t1: Seconds): { track: string; clip: string; from: Seconds; to: Seconds }[] {
+  const out: { track: string; clip: string; from: Seconds; to: Seconds }[] = [];
+  const fps = project.output.fps;
+  for (const rc of resolveClips(project)) {
+    if (rc.mediaId !== mediaId) continue;
+    const lo = Math.max(t0, rc.srcIn);
+    const hi = Math.min(t1, rc.srcOut);
+    if (!(lo < hi)) continue;
+    const from = snapToFrame(lo <= rc.srcIn ? rc.start : rc.start + (lo - rc.srcIn), fps);
+    const to = snapToFrame(hi >= rc.srcOut ? rc.end : rc.start + (hi - rc.srcIn), fps);
+    if (from < to) out.push({ track: rc.trackId, clip: rc.clip.id, from, to });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Frames
 

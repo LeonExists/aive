@@ -7,9 +7,10 @@
  * state `error` / `incompatible` and a reason written for Claude and the user.
  * Disabled plugins keep their files but their modules are never imported.
  *
- * Phase 1 limits: plugin modules go through Node's import cache, so there is no in-process hot
- * reload (restart aive after editing a plugin); and only the `cli` and `validate` hooks have a
+ * Limits: plugin modules go through Node's import cache, so there is no in-process hot reload
+ * (restart aive after editing a plugin); and only the `cli`, `validate` and `import` hooks have a
  * module-side shape that is enforced, the other manifest hooks are declared but not yet checked.
+ * Every {@link PluginContext} carries `aive`, the plugin SDK built by `sdk.ts`.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -17,11 +18,12 @@ import { pathToFileURL } from "node:url";
 import semver from "semver";
 import { AiveError } from "../core/errors.ts";
 import { globalPaths } from "../core/paths.ts";
-import type { AivePlugin, CliCommand, HookName, PluginContext, PluginManifest } from "../core/plugin-api.ts";
-import { checkSettingDefs, loadSettings, type SettingDef } from "../core/settings.ts";
+import type { AivePlugin, CliCommand, HookName, ImportHookMedia, PluginContext, PluginManifest } from "../core/plugin-api.ts";
+import { checkSettingDefs, loadSettings, type Settings, type SettingDef } from "../core/settings.ts";
 import type { Project } from "../core/types.ts";
-import { validateProject, type PluginValidator } from "../core/validate.ts";
+import type { PluginValidator } from "../core/validate.ts";
 import { CORE_VERSION } from "../core/version.ts";
+import { createSdk } from "./sdk.ts";
 import { BUILTIN_PLUGINS_DIR, NAME_RE, baseStatus, discoverPlugins, errMsg, isRecord, isStringArray, statKind, type DiscoveredPlugin } from "./manifest.ts";
 
 import { enabledFromSettings } from "./manage.ts";
@@ -60,8 +62,19 @@ export interface PluginHost {
   settingDefs(): SettingDef[];
   /** Absolute skill folders of enabled plugins (disabled and broken plugins' skills are hidden from Claude). */
   skills(): { plugin: string; dir: string }[];
-  /** A {@link PluginContext} for running hooks and commands: resolves core and plugin settings. */
-  context(): PluginContext;
+  /** `import` hooks of enabled plugins, in plugin order. `run` calls the plugin's hook; pass a context from {@link context}. */
+  importHooks(): ImportHook[];
+  /**
+   * A {@link PluginContext} for running hooks and commands: resolves core and plugin settings and carries the SDK
+   * (`aive`). Pass the Ctrl+C `signal` of the running command so long work can be cancelled.
+   */
+  context(opts?: { signal?: AbortSignal }): PluginContext;
+}
+
+/** One enabled plugin's `import` hook. */
+export interface ImportHook {
+  plugin: string;
+  run(media: ImportHookMedia, ctx: PluginContext): Promise<void>;
 }
 
 /**
@@ -84,6 +97,7 @@ interface Loaded {
   commands: CliCommand[];
   defs: SettingDef[];
   skills: string[];
+  importHook?: ImportHook;
 }
 
 /** Parses a plugin's settings file into setting defs keyed `plugins.<name>.<key>`; core rules are checked by `checkSettingDefs`. */
@@ -112,6 +126,10 @@ function parseSettingsFile(text: string, file: string, plugin: string): SettingD
       def[bound] = v;
     }
     if (entry["integer"] === true) def.integer = true;
+    if (entry["pattern"] !== undefined) {
+      if (typeof entry["pattern"] !== "string") throw new Error(`${where} ("${entry["key"]}"): "pattern" must be a string`);
+      def.pattern = entry["pattern"];
+    }
     return def;
   });
   checkSettingDefs(defs);
@@ -194,13 +212,14 @@ async function loadEnabled(d: DiscoveredPlugin & { manifest: PluginManifest }, e
   }
 
   const hooks = manifest.hooks ?? [];
-  for (const hook of ["cli", "validate"] as const) {
+  for (const hook of ["cli", "validate", "import"] as const) {
     const declared = hooks.includes(hook);
     const exported = (plugin as Record<string, unknown>)[hook] !== undefined;
     if (declared && !exported) throw new Error(`aive-plugin.json "hooks" lists "${hook}" but ${mainRel} does not export \`${hook}\`; add it or remove the hook`);
     if (!declared && exported) throw new Error(`${mainRel} exports \`${hook}\` but aive-plugin.json "hooks" does not list "${hook}"; add it to "hooks"`);
   }
   if (plugin.validate !== undefined && typeof plugin.validate !== "function") throw new Error(`the "validate" export must be a function (project, ctx) => Issue[]`);
+  if (plugin.import !== undefined && typeof plugin.import !== "function") throw new Error(`the "import" export must be a function (media, ctx) => Promise<void>`);
   const commands = plugin.cli === undefined ? [] : parseCommands(plugin.cli);
   for (const c of commands) {
     if (env.reserved.includes(c.name)) throw new Error(`command "${c.name}" is reserved for the aive core; rename it`);
@@ -214,7 +233,9 @@ async function loadEnabled(d: DiscoveredPlugin & { manifest: PluginManifest }, e
   if (schema !== undefined) validator.schema = schema;
   if (validate !== undefined) validator.validate = (project: Project) => validate.call(plugin, project, env.ctx());
   const skills = (manifest.skills ?? []).map((rel) => path.resolve(dir, rel));
-  return { validator, commands, defs, skills };
+  const importFn = plugin.import;
+  const importHook = importFn === undefined ? undefined : { plugin: name, run: (media: ImportHookMedia, ctx: PluginContext) => importFn.call(plugin, media, ctx) };
+  return { validator, commands, defs, skills, ...(importHook === undefined ? {} : { importHook }) };
 }
 
 // ---------------------------------------------------------------- host
@@ -234,6 +255,10 @@ export async function loadPlugins(
     projectDir?: string;
     reservedCommands?: readonly string[];
     importTimeoutMs?: number;
+    /** Where plugin `ctx.aive.log` lines go (default stderr). */
+    log?: (line: string) => void;
+    /** Where plugin `ctx.aive.progress` reports go (default: dropped). The CLI throttles them. */
+    progress?: (label: string, fraction: number) => void;
   } = {},
 ): Promise<PluginHost> {
   const builtinDir = opts.builtinDir ?? BUILTIN_PLUGINS_DIR;
@@ -245,20 +270,33 @@ export async function loadPlugins(
   const allDefs: SettingDef[] = [];
   const loaded: Loaded[] = [];
   const statuses: PluginStatus[] = [];
-  const context = (): PluginContext => ({
-    ...(projectDir === undefined ? {} : { projectDir }),
-    validate: (doc) => validateProject(doc, { plugins: loaded.map((l) => l.validator), disabledPlugins: statuses.filter((s) => s.state === "disabled").map((s) => s.name) }),
-    setting: (key: string) => {
-      try {
-        return loadSettings({ projectDir, extraDefs: allDefs }).get(key);
-      } catch (err) {
-        // A bad plugin value in a settings file: name the key and how to remove it.
-        const bad = err instanceof AiveError && err.code === "SETTINGS_FILE_INVALID" ? allDefs.find((d) => err.message.includes(`"${d.key}"`)) : undefined;
-        if (bad === undefined || !(err instanceof AiveError)) throw err;
-        throw new AiveError("SETTINGS_FILE_INVALID", err.message, `Fix the value of "${bad.key}" or reset it with \`aive settings unset ${bad.key}\`.`, { key: bad.key });
-      }
-    },
+  const disabledNames = (): string[] => statuses.filter((s) => s.state === "disabled").map((s) => s.name);
+  const aive = createSdk({
+    validators: () => loaded.map((l) => l.validator),
+    disabledPlugins: disabledNames,
+    ...(opts.log === undefined ? {} : { log: opts.log }),
+    ...(opts.progress === undefined ? {} : { progress: opts.progress }),
   });
+  const context = (ctxOpts: { signal?: AbortSignal } = {}): PluginContext => {
+    /** Settings files are read once per context (hooks call `setting` in loops); a failed read is not remembered. */
+    let loaded: Settings | undefined;
+    return {
+      ...(projectDir === undefined ? {} : { projectDir }),
+      ...(ctxOpts.signal === undefined ? {} : { signal: ctxOpts.signal }),
+      aive,
+      validate: aive.project.validate,
+      setting: (key: string) => {
+        try {
+          return (loaded ??= loadSettings({ projectDir, extraDefs: allDefs })).get(key);
+        } catch (err) {
+          // A bad plugin value in a settings file: name the key and how to remove it.
+          const bad = err instanceof AiveError && err.code === "SETTINGS_FILE_INVALID" ? allDefs.find((d) => err.message.includes(`"${d.key}"`)) : undefined;
+          if (bad === undefined || !(err instanceof AiveError)) throw err;
+          throw new AiveError("SETTINGS_FILE_INVALID", err.message, `Fix the value of "${bad.key}" or reset it with \`aive settings unset ${bad.key}\`.`, { key: bad.key });
+        }
+      },
+    };
+  };
 
   const env: LoadEnv = { ctx: context, owners: new Map(), reserved: opts.reservedCommands ?? RESERVED_COMMANDS, timeoutMs: opts.importTimeoutMs ?? DEFAULT_IMPORT_TIMEOUT_MS };
   for (const d of await discoverPlugins({ builtinDir, userDir })) {
@@ -284,6 +322,7 @@ export async function loadPlugins(
     commands: () => loaded.flatMap((l) => l.commands),
     settingDefs: () => [...allDefs],
     skills: () => loaded.flatMap((l) => l.skills.map((dir) => ({ plugin: l.validator.name, dir }))),
+    importHooks: () => loaded.flatMap((l) => (l.importHook === undefined ? [] : [l.importHook])),
     context,
   };
 }

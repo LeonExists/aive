@@ -4,18 +4,13 @@
  *
  * Every edit saves unsaved manual changes as their own version first, writes the project, then saves the cut
  * as one version with its summary (and `--why`) in the changelog.
+ *
+ * Plugin boundary: at runtime this file uses only `ctx.aive` (the SDK); core is imported for types only.
  */
 import { parseArgs } from "node:util";
-import { manualEditMessage } from "../../src/core/describe-edit.ts";
-import { AiveError } from "../../src/core/errors.ts";
-import type { AivePlugin, CliCommand, CommandResult, PluginContext } from "../../src/core/plugin-api.ts";
-import { readProject, readProjectRaw, writeProject } from "../../src/core/project.ts";
-import { closest } from "../../src/core/suggest.ts";
-import { clipFrames, formatTime, parseRange, parseTime, resolveClips, timelineDuration } from "../../src/core/timeline.ts";
+import type { OpResult } from "../../src/core/edit.ts";
+import type { AivePlugin, AiveSdk, CliCommand, CommandResult, PluginContext } from "../../src/core/plugin-api.ts";
 import type { Clip, Issue, Project } from "../../src/core/types.ts";
-import { validateProject, validationError } from "../../src/core/validate.ts";
-import { currentVersion, isDirty, saveVersion } from "../../src/core/versions.ts";
-import { deleteRange, move, pack, remove, roughCut, split, trim, type OpResult } from "./ops.ts";
 
 // ---------------------------------------------------------------------------
 // validate
@@ -25,6 +20,7 @@ export function validate(project: Project, ctx: PluginContext): Issue[] {
   const setting = Number(ctx.setting("plugins.cut.minClipFrames"));
   const min = Number.isFinite(setting) && setting >= 1 ? setting : 3;
   const fps = project.output.fps;
+  const { resolveClips, clipFrames } = ctx.aive.timeline;
   let clips;
   try {
     clips = resolveClips(project);
@@ -67,13 +63,13 @@ interface Sub {
   /** Options besides `--why` and `--ripple`/`--no-ripple`. */
   options: Record<string, { type: "string" | "boolean" }>;
   /** Turns parsed arguments into the operation to apply to the project (throws on bad input before anything is written). */
-  plan(pos: string[], v: Values, ripple: boolean): (project: Project) => OpResult;
+  plan(pos: string[], v: Values, ripple: boolean, a: AiveSdk): (project: Project) => OpResult;
 }
 
 const str = (v: Values, key: string): string | undefined => (typeof v[key] === "string" ? (v[key] as string) : undefined);
-const time = (v: Values, key: string): number | undefined => {
+const time = (a: AiveSdk, v: Values, key: string): number | undefined => {
   const s = str(v, key);
-  return s === undefined ? undefined : parseTime(s);
+  return s === undefined ? undefined : a.timeline.parseTime(s);
 };
 const list = (s: string): string[] => s.split(",").map((x) => x.trim()).filter((x) => x !== "");
 
@@ -83,19 +79,19 @@ const SUBS: Record<string, Sub> = {
     usage: "aive cut trim <clip> [--in <t>] [--out <t>] [--no-ripple] [--why <reason>]",
     positionals: 1,
     options: { in: { type: "string" }, out: { type: "string" } },
-    plan: (pos, v, ripple) => {
-      const inT = time(v, "in");
-      const outT = time(v, "out");
-      return (p) => trim(p, pos[0]!, { ...(inT === undefined ? {} : { in: inT }), ...(outT === undefined ? {} : { out: outT }), ripple });
+    plan: (pos, v, ripple, a) => {
+      const inT = time(a, v, "in");
+      const outT = time(a, v, "out");
+      return (p) => a.edit.trim(p, pos[0]!, { ...(inT === undefined ? {} : { in: inT }), ...(outT === undefined ? {} : { out: outT }), ripple });
     },
   },
   split: {
     usage: "aive cut split <clip> <t> [--why <reason>]",
     positionals: 2,
     options: {},
-    plan: (pos) => {
-      const t = parseTime(pos[1]!);
-      return (p) => split(p, pos[0]!, t);
+    plan: (pos, _v, _ripple, a) => {
+      const t = a.timeline.parseTime(pos[1]!);
+      return (p) => a.edit.split(p, pos[0]!, t);
     },
   },
   remove: {
@@ -103,48 +99,48 @@ const SUBS: Record<string, Sub> = {
     usage: "aive cut remove <clip> [--no-ripple] [--why <reason>]",
     positionals: 1,
     options: {},
-    plan: (pos, _v, ripple) => (p) => remove(p, pos[0]!, { ripple }),
+    plan: (pos, _v, ripple, a) => (p) => a.edit.remove(p, pos[0]!, { ripple }),
   },
   delete: {
     ripples: true,
     usage: "aive cut delete <a-b> [--track v1,a1] [--no-ripple] [--why <reason>]",
     positionals: 1,
     options: { track: { type: "string" } },
-    plan: (pos, v, ripple) => {
-      const [a, b] = parseRange(pos[0]!);
+    plan: (pos, v, ripple, a) => {
+      const [from, to] = a.timeline.parseRange(pos[0]!);
       const tracks = str(v, "track");
-      return (p) => deleteRange(p, a, b, { ripple, ...(tracks === undefined ? {} : { tracks: list(tracks) }) });
+      return (p) => a.edit.deleteRange(p, from, to, { ripple, ...(tracks === undefined ? {} : { tracks: list(tracks) }) });
     },
   },
   move: {
     usage: "aive cut move <clip> (--before <clip> | --after <clip> | --index <n>) [--why <reason>]",
     positionals: 1,
     options: { before: { type: "string" }, after: { type: "string" }, index: { type: "string" } },
-    plan: (pos, v) => {
+    plan: (pos, v, _ripple, a) => {
       const raw = str(v, "index");
       const index = raw === undefined ? undefined : Number(raw);
       if (index !== undefined && !Number.isInteger(index)) {
-        throw new AiveError("USAGE", `--index must be a whole number, got "${raw}".`, "Use 0 for the first position, e.g. `aive cut move c3 --index 0`.");
+        throw a.error("USAGE", `--index must be a whole number, got "${raw}".`, "Use 0 for the first position, e.g. `aive cut move c3 --index 0`.");
       }
       const before = str(v, "before");
       const after = str(v, "after");
-      return (p) => move(p, pos[0]!, { ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(index === undefined ? {} : { index }) });
+      return (p) => a.edit.move(p, pos[0]!, { ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(index === undefined ? {} : { index }) });
     },
   },
   pack: {
     usage: "aive cut pack <track> [--why <reason>]",
     positionals: 1,
     options: {},
-    plan: (pos) => (p) => pack(p, pos[0]!),
+    plan: (pos, _v, _ripple, a) => (p) => a.edit.pack(p, pos[0]!),
   },
   rough: {
     usage: "aive cut rough <media> <a-b,c-d,…> [--track v1] [--append] [--why <reason>]",
     positionals: 2,
     options: { track: { type: "string" }, append: { type: "boolean" } },
-    plan: (pos, v) => {
-      const ranges = list(pos[1]!).map(parseRange);
+    plan: (pos, v, _ripple, a) => {
+      const ranges = list(pos[1]!).map(a.timeline.parseRange);
       const track = str(v, "track");
-      return (p) => roughCut(p, { media: pos[0]!, ranges, append: v["append"] === true, ...(track === undefined ? {} : { track }) });
+      return (p) => a.edit.roughCut(p, { media: pos[0]!, ranges, append: v["append"] === true, ...(track === undefined ? {} : { track }) });
     },
   },
 };
@@ -159,13 +155,13 @@ const USAGE = [
   "Pass --why <reason> on every edit: it is written to the changelog.",
 ].join("\n");
 
-const usageError = (message: string, sub?: string): AiveError =>
-  new AiveError("USAGE", message, `Usage:\n${sub !== undefined && SUBS[sub] ? SUBS[sub].usage : USAGE}`);
+const usageError = (a: AiveSdk, message: string, sub?: string): Error =>
+  a.error("USAGE", message, `Usage:\n${sub !== undefined && SUBS[sub] ? SUBS[sub].usage : USAGE}`);
 
 /** Parses the arguments of one subcommand. Turns parseArgs failures into AiveError. */
-function parseSub(name: string, sub: Sub, args: string[]): { pos: string[]; values: Values } {
+function parseSub(a: AiveSdk, name: string, sub: Sub, args: string[]): { pos: string[]; values: Values } {
   if (!sub.ripples && args.some((a) => a === "--ripple" || a === "--no-ripple")) {
-    throw usageError(`\`aive cut ${name}\` has no ripple mode, so --ripple / --no-ripple are not accepted (only trim, remove and delete take them).`, name);
+    throw usageError(a, `\`aive cut ${name}\` has no ripple mode, so --ripple / --no-ripple are not accepted (only trim, remove and delete take them).`, name);
   }
   try {
     const { values, positionals } = parseArgs({
@@ -175,12 +171,12 @@ function parseSub(name: string, sub: Sub, args: string[]): { pos: string[]; valu
       options: { why: { type: "string" }, ripple: { type: "boolean" }, ...sub.options },
     });
     if (positionals.length !== sub.positionals) {
-      throw usageError(`\`aive cut ${name}\` takes ${sub.positionals} argument${sub.positionals === 1 ? "" : "s"}, got ${positionals.length}.`, name);
+      throw usageError(a, `\`aive cut ${name}\` takes ${sub.positionals} argument${sub.positionals === 1 ? "" : "s"}, got ${positionals.length}.`, name);
     }
     return { pos: positionals, values };
   } catch (err) {
     if (err instanceof TypeError && String((err as { code?: unknown }).code ?? "").startsWith("ERR_PARSE_ARGS")) {
-      throw usageError(err.message, name);
+      throw usageError(a, err.message, name);
     }
     throw err;
   }
@@ -193,11 +189,10 @@ const clipCount = (p: Project): number => p.tracks.reduce((n, t) => n + (t.kind 
  * Fails with VALIDATION_FAILED when the project file has unsaved manual edits that do not validate, so an
  * invalid hand edit never becomes a version. A file equal to the latest version is not checked again.
  */
-async function requireValidManualEdit(ctx: PluginContext, dir: string): Promise<void> {
-  if (!(await isDirty(dir))) return;
-  const doc = await readProjectRaw(dir);
-  const result = await (ctx.validate ? ctx.validate(doc) : validateProject(doc));
-  if (!result.ok) throw validationError(result.errors, result.warnings);
+async function requireValidManualEdit(a: AiveSdk, dir: string): Promise<void> {
+  if (!(await a.project.isDirty(dir))) return;
+  const result = await a.project.validate(await a.project.readRaw(dir));
+  if (!result.ok) throw a.project.validationError(result.errors, result.warnings);
 }
 
 /** Clip ids touched by an edit, and the resulting clip order (by start time) on every track where something changed. */
@@ -238,18 +233,20 @@ export function clipIdDiff(before: Project, after: Project): ClipIds {
 
 /** Runs one edit: save manual edits (when valid), apply, write, save the cut as a version. */
 async function runEdit(ctx: PluginContext, apply: (p: Project) => OpResult, why: string | undefined): Promise<CommandResult> {
+  const a = ctx.aive;
   const dir = ctx.projectDir;
   if (dir === undefined) {
-    throw new AiveError("PROJECT_NOT_FOUND", "No project is open.", "Run the command from inside a project folder, or create one with `aive new <name>`.");
+    throw a.error("PROJECT_NOT_FOUND", "No project is open.", "Run the command from inside a project folder, or create one with `aive new <name>`.");
   }
   // Apply first: a failing op must leave no trace. Only then keep unsaved manual edits as their own version.
-  await requireValidManualEdit(ctx, dir);
-  const before = await readProject(dir);
+  await requireValidManualEdit(a, dir);
+  const before = await a.project.read(dir);
   const { project, summary } = apply(before);
-  await saveVersion(dir, { message: await manualEditMessage(dir), source: "auto" });
-  await writeProject(dir, project);
-  const saved = await saveVersion(dir, { message: summary, ...(why === undefined ? {} : { why }), source: "cli" });
-  const version = saved?.n ?? (await currentVersion(dir))?.n ?? 0;
+  await a.project.saveManualEdit(dir);
+  await a.project.write(dir, project);
+  const saved = await a.project.saveVersion(dir, { message: summary, ...(why === undefined ? {} : { why }), source: "cli" });
+  const version = saved?.n ?? (await a.project.currentVersion(dir))?.n ?? 0;
+  const { timelineDuration, formatTime } = a.timeline;
   const data = {
     version,
     changed: saved !== null,
@@ -275,12 +272,12 @@ export const cutCommand: CliCommand = {
     }
     const sub = Object.hasOwn(SUBS, name) ? SUBS[name] : undefined;
     if (!sub) {
-      const guess = closest(name, [...Object.keys(SUBS), "help"]);
-      throw new AiveError("UNKNOWN_SUBCOMMAND", `Unknown cut subcommand "${name}".${guess ? ` Did you mean \`${guess}\`?` : ""}`, `Usage:\n${USAGE}`, { subcommand: name, ...(guess ? { didYouMean: guess } : {}) });
+      const guess = ctx.aive.suggest.closest(name, [...Object.keys(SUBS), "help"]);
+      throw ctx.aive.error("UNKNOWN_SUBCOMMAND", `Unknown cut subcommand "${name}".${guess ? ` Did you mean \`${guess}\`?` : ""}`, `Usage:\n${USAGE}`, { subcommand: name, ...(guess ? { didYouMean: guess } : {}) });
     }
-    const { pos, values } = parseSub(name, sub, rest);
+    const { pos, values } = parseSub(ctx.aive, name, sub, rest);
     const ripple = typeof values["ripple"] === "boolean" ? values["ripple"] : ctx.setting("plugins.cut.ripple") !== false;
-    const apply = sub.plan(pos, values, ripple);
+    const apply = sub.plan(pos, values, ripple, ctx.aive);
     return runEdit(ctx, apply, str(values, "why"));
   },
 };

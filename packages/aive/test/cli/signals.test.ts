@@ -17,3 +17,17 @@ test("withAbortOnSignals: SIGTERM aborts the signal, handlers are removed afterw
   await assert.rejects(withAbortOnSignals(async () => { throw new Error("x"); }), /x/);
   assert.equal(process.listenerCount("SIGTERM"), before, "removed after a failure too");
 });
+
+test("withAbortOnSignals: the first signal aborts and says so, the second exits with 130", async () => {
+  const exits: number[] = [];
+  const said: string[] = [];
+  await withAbortOnSignals(async (signal) => {
+    process.emit("SIGINT");
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(said, ["Stopping… press Ctrl+C again to force quit."]);
+    assert.deepEqual(exits, []);
+    process.emit("SIGINT");
+    assert.deepEqual(exits, [130]);
+    assert.equal(said.length, 1, "no second message");
+  }, { exit: (c) => exits.push(c), log: (l) => said.push(l) });
+});

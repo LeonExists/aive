@@ -31,6 +31,18 @@ Rules every contributor (human or agent) follows in this repo. SPEC.md is the so
 - Tests that need ffmpeg use tiny generated media (a few seconds, low resolution) created under `.dev/tmp/` via helpers in `packages/aive/test/helpers/`. Clean up after yourself.
 - Slow tests (>10 s, e.g. 3-hour fixtures) are named `*.e2e.ts` (not `.test.ts`, so `npm test` skips them) and run with `npm run test:e2e`.
 
+## Writing plugins
+
+- A plugin (`packages/aive/plugins/<name>/`, or one installed under `AIVE_HOME/plugins`) uses core **only through `ctx.aive`** (the `AiveSdk` in `src/core/plugin-api.ts`, frozen): project read/write, versions, timeline helpers (`sourceToTimeline`, `sourceTime`), `edit` ops (`deleteRanges` for many cuts at once), ffmpeg, `process.run` (any program, with line callbacks), `fs.writeAtomic`, frames, `tool`, errors (`ctx.aive.error(...)`), logging and progress. At runtime a plugin imports only `node:` built-ins and files inside its own folder, with literal specifiers (no `createRequire`, absolute paths, `file:` URLs or computed `import()`); `import type { … }` from core is fine. `test/plugins/boundary.test.ts` enforces this.
+- Need something core has but the SDK lacks? Add it to `AiveSdk` (additive) and `src/plugins/sdk.ts`, do not import around it.
+- Long work (transcription, decoding, scans) honours `ctx.signal` (Ctrl+C): pass it to child processes (`ctx.aive.process.run(..., { signal })`) and check it between steps; make the work resumable. Report progress with `ctx.aive.progress(label, fraction)` and messages with `ctx.aive.log(line)` (stderr, never stdout).
+- Binary child output (e.g. `ffmpeg -f rawvideo pipe:1`): pass `onStdoutChunk(buf)` to `ctx.aive.ffmpeg.run` / `ctx.aive.process.run` (raw `Buffer`s; `onStdoutLine` is for text only).
+- Need PNG bytes from RGBA pixels? `ctx.aive.frames.encodePng(rgba, width, height)` (deterministic, compressed off the main thread).
+- Per-media analysis results (transcripts, shots, silences, …) go through `ctx.aive.analysis` (`readAnalysis` / `readLatestAnalysis` / `writeAnalysis`, keyed by the media fingerprint and the parameters, which must be plain JSON), never into ad-hoc files. Other scratch files go in `await ctx.aive.paths.pluginDir(projectDir, "<name>")`.
+- Settings: a plugin reads its own with `ctx.setting("plugins.<name>.<key>")` and core ones (`vision.*`, …) the same way. Another plugin's settings work too, but `ctx.setting("plugins.<other>.<key>")` throws `SETTING_UNKNOWN` when that plugin is disabled or broken, so catch it and fall back.
+- Hooks declared in `aive-plugin.json` must match the module's exports exactly (`cli`, `validate`, `import`). An `import` hook gets `{ id, file, reused, projectDir, ref, proxy? }`; a failing one is reported as a warning and never undoes the import.
+- Tests build a context with `testContext()` from `packages/aive/test/helpers/plugin-ctx.ts` (real SDK, settings table).
+
 ## Working as a subagent
 
 - Touch only the files your task owns (listed in the task). If you need a change in another file, make the smallest possible change and call it out in your report.

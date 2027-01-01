@@ -192,3 +192,69 @@ export interface Issue {
   /** Who reported it: "core" or a plugin name. */
   source: string;
 }
+
+/* ───────────────────────── Analysis (Phase 2) ─────────────────────────
+ * Results of analysing one media file, stored per media under `.aive/vision/<media-id>/`
+ * by `src/core/analysis.ts`, keyed by the media fingerprint (re-import is free).
+ * All times are SOURCE times of that media (seconds from its first frame).
+ */
+
+/** One transcribed word. */
+export interface TranscriptWord {
+  /** The word as spoken, without surrounding spaces (punctuation attached, e.g. "phone,"). */
+  w: string;
+  /** Start and end in source seconds. */
+  t0: Seconds;
+  t1: Seconds;
+  /** Recogniser confidence 0..1. */
+  p: number;
+}
+
+/** A sentence-like run of words, as the recogniser segmented it. */
+export interface TranscriptSegment {
+  t0: Seconds;
+  t1: Seconds;
+  text: string;
+  /** Index range [first, end) into `Transcript.words`. */
+  words: [number, number];
+}
+
+/** Word-timestamped transcript of one media file. */
+export interface Transcript {
+  /** Detected or configured language code, e.g. "en", "de". */
+  language: string;
+  /** Model used, e.g. "base", "small.en". */
+  model: string;
+  words: TranscriptWord[];
+  segments: TranscriptSegment[];
+}
+
+/** A shot: a continuous run of frames between two scene changes. */
+export interface Shot {
+  /** 1-based shot number within the media. */
+  n: number;
+  t0: Seconds;
+  t1: Seconds;
+  /** Scene-change score (0–100) at the shot start; 100 for the first shot. */
+  score: number;
+  /** What is on screen, written by the vision subagent (empty until described). */
+  description?: string;
+}
+
+/** A detected silence in a media file's audio. */
+export interface Silence {
+  t0: Seconds;
+  t1: Seconds;
+}
+
+/** One image of a contact sheet: which frames are in which cell. */
+export interface ContactSheet {
+  /** PNG path, absolute. */
+  path: string;
+  width: number;
+  height: number;
+  /** Cells in reading order (left→right, top→bottom). */
+  cells: { t: Seconds; label: string }[];
+  /** Rough image-token cost for Claude (width·height/750). */
+  tokens: number;
+}

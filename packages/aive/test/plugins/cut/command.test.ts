@@ -6,6 +6,7 @@ import path from "node:path";
 import { readChangelog } from "../../../src/core/changelog.ts";
 import { AiveError } from "../../../src/core/errors.ts";
 import type { PluginContext } from "../../../src/core/plugin-api.ts";
+import { testContext } from "../../helpers/plugin-ctx.ts";
 import { readProject, writeProject } from "../../../src/core/project.ts";
 import { newProject } from "../../../src/core/scaffold.ts";
 import type { Clip, Project } from "../../../src/core/types.ts";
@@ -16,7 +17,7 @@ import plugin, { cutCommand, validate } from "../../../plugins/cut/index.ts";
 let root: string;
 let dir: string;
 const settings: Record<string, unknown> = { "plugins.cut.minClipFrames": 3, "plugins.cut.ripple": true };
-const ctx = (): PluginContext => ({ projectDir: dir, setting: (key) => settings[key] });
+const ctx = (): PluginContext => testContext({ projectDir: dir, settings });
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "aive-cut-"));
@@ -175,8 +176,8 @@ describe("aive cut commands", () => {
   });
 
   test("an edit needs an open project", async () => {
-    await assert.rejects(cutCommand.run(["remove", "c1"], { setting: () => undefined }), fail("PROJECT_NOT_FOUND"));
-    assert.match((await cutCommand.run(["help"], { setting: () => undefined })).text, /usage|aive cut/i, "help works without a project");
+    await assert.rejects(cutCommand.run(["remove", "c1"], testContext()), fail("PROJECT_NOT_FOUND"));
+    assert.match((await cutCommand.run(["help"], testContext())).text, /usage|aive cut/i, "help works without a project");
   });
 });
 
@@ -209,8 +210,8 @@ describe("validate hook", () => {
   });
 
   test("respects the setting and survives clips of unknown length", () => {
-    assert.equal(validate(project(), { setting: () => 1 }).length, 0);
-    assert.equal(validate(project(), { setting: () => 4 }).length, 2);
+    assert.equal(validate(project(), testContext({ settings: { "plugins.cut.minClipFrames": 1 } })).length, 0);
+    assert.equal(validate(project(), testContext({ settings: { "plugins.cut.minClipFrames": 4 } })).length, 2);
     const p = project();
     delete (p.tracks[0] as { clips: Clip[] }).clips[0]!.out;
     delete p.media["m1"]!.info;

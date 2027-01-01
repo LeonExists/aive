@@ -3,7 +3,8 @@
  */
 import path from "node:path";
 import { AiveError } from "../../core/errors.ts";
-import { manualEditMessage } from "../../core/describe-edit.ts";
+import { saveManualEdit } from "../../core/describe-edit.ts";
+export { saveManualEdit };
 import { findProjectDir } from "../../core/paths.ts";
 import type { CommandResult } from "../../core/plugin-api.ts";
 import { readProject, readProjectRaw } from "../../core/project.ts";
@@ -11,7 +12,6 @@ import type { Settings, SettingDef } from "../../core/settings.ts";
 import type { Issue, Project } from "../../core/types.ts";
 import { formatIssues, validateProject, validationError, type PluginValidator } from "../../core/validate.ts";
 export { validationError };
-import { saveVersion, type Version } from "../../core/versions.ts";
 import type { PluginHost } from "../../plugins/host.ts";
 
 /** One line of `aive help`: a core or plugin command. */
@@ -105,14 +105,6 @@ export async function prepareProject(ctx: CliContext, opts: { why?: string; vali
   return { dir, project, warnings, manualEditVersion: saved?.n ?? null };
 }
 
-/**
- * Saves a version when the project file was edited by hand since the last one (null when unchanged). Without a
- * `message` the changelog line says what changed (`Manual edit: c2.at 9→10; c3 added on v1`).
- */
-export async function saveManualEdit(dir: string, message?: string, why?: string): Promise<Version | null> {
-  return saveVersion(dir, { message: message ?? (await manualEditMessage(dir)), ...(why === undefined ? {} : { why }), source: "auto" });
-}
-
 /** How to show `file` to the user: relative when the CLI runs in the project folder and the file is inside it, else absolute. */
 export function displayPath(ctx: CliContext, projectDir: string, file: string): string {
   const abs = path.resolve(file);
@@ -128,12 +120,25 @@ export function formatValue(value: unknown): string {
 
 /**
  * Runs `fn` with an AbortSignal that fires on Ctrl+C / termination (SIGINT, SIGTERM, and SIGBREAK on Windows), so
- * long jobs stop their child processes and remove temp files instead of dying mid-write. The handlers are removed
- * when `fn` settles.
+ * long jobs stop their child processes and remove temp files instead of dying mid-write. The first signal aborts and
+ * says so on stderr; a second one (the user is impatient, or work ignores the signal) exits at once with code 130.
+ * The handlers are removed when `fn` settles. `opts.exit` / `opts.log` exist for tests.
  */
-export async function withAbortOnSignals<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withAbortOnSignals<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  opts: { exit?: (code: number) => void; log?: (line: string) => void } = {},
+): Promise<T> {
   const stop = new AbortController();
-  const onSignal = (): void => stop.abort();
+  const exit = opts.exit ?? ((code: number): void => process.exit(code));
+  const say = opts.log ?? ((line: string): void => void process.stderr.write(`${line}\n`));
+  const onSignal = (): void => {
+    if (stop.signal.aborted) {
+      exit(130);
+      return;
+    }
+    stop.abort();
+    say("Stopping… press Ctrl+C again to force quit.");
+  };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", ...(process.platform === "win32" ? ["SIGBREAK" as const] : [])];
   for (const s of signals) process.on(s, onSignal);
   try {

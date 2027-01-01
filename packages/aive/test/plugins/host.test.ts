@@ -133,7 +133,7 @@ describe("loading a good plugin", () => {
     assert.ok(path.isAbsolute(status.dir));
 
     assert.deepEqual(host.commands().map((c) => c.name), ["greet"]);
-    assert.deepEqual(await host.commands()[0]!.run([], { setting: () => undefined }), { data: { hi: true }, text: "hi" });
+    assert.deepEqual(await host.commands()[0]!.run([], host.context()), { data: { hi: true }, text: "hi" });
 
     const [v] = host.validators();
     assert.equal(v!.name, "good");
@@ -231,6 +231,14 @@ describe("broken plugins are marked error, never thrown", () => {
   });
 
   test("manifest hooks and module exports must agree (both directions)", async () => {
+    makePlugin(env.builtinDir, "claims-import", { manifest: { hooks: ["import"] }, main: `export default {};` });
+    makePlugin(env.builtinDir, "hidden-import", { main: `export default { import: async () => {} };` });
+    makePlugin(env.builtinDir, "bad-import", { manifest: { hooks: ["import"] }, main: `export default { import: "nope" };` });
+    const hooked = await loadPlugins(opts({ enabled: ["claims-import", "hidden-import", "bad-import"] }));
+    for (const n of ["claims-import", "hidden-import", "bad-import"]) assert.equal(hooked.get(n)!.state, "error", n);
+    assert.match(hooked.get("claims-import")!.reason!, /"import"/);
+    assert.match(hooked.get("hidden-import")!.reason!, /"import"/);
+    assert.match(hooked.get("bad-import")!.reason!, /function/);
     makePlugin(env.builtinDir, "claims-cli", { manifest: { hooks: ["cli"] }, main: `export default {};` });
     makePlugin(env.builtinDir, "hidden-cli", {
       main: `export default { cli: [{ name: "sneaky", summary: "s", usage: "u", run: async () => ({ data: 0, text: "" }) }] };`,
@@ -355,6 +363,93 @@ describe("plugin settings in the context", () => {
       (err: unknown) =>
         err instanceof AiveError && err.code === "SETTINGS_FILE_INVALID" && err.hint.includes("plugins.good.level") && err.hint.includes("aive settings unset plugins.good.level"),
     );
+  });
+});
+
+describe("plugin context and import hooks", () => {
+  test("every context carries the SDK; the signal is passed through when given", async () => {
+    const host = await loadPlugins(opts({ enabled: [] }));
+    const plain = host.context();
+    assert.equal(plain.signal, undefined);
+    assert.equal(plain.aive.version, CORE_VERSION);
+    const stop = new AbortController();
+    assert.equal(host.context({ signal: stop.signal }).signal, stop.signal);
+    assert.equal(host.context().aive, plain.aive, "one SDK per host");
+  });
+
+  test("log and progress callbacks reach plugins through ctx.aive", async () => {
+    const lines: string[] = [];
+    const host = await loadPlugins(opts({ enabled: [], log: (l: string) => lines.push(l), progress: (l: string, f: number) => lines.push(`${l}:${f}`) }));
+    host.context().aive.log("hello");
+    host.context().aive.progress("work", 2);
+    assert.deepEqual(lines, ["hello", "work:1"]);
+  });
+
+  test("ctx.validate validates with the enabled plugins' checks", async () => {
+    makeGood(env.builtinDir);
+    const host = await loadPlugins(opts({ enabled: ["good"] }));
+    const doc = { aive: "1.0", output: { width: 1280, height: 720, fps: 30 }, media: {}, tracks: [] };
+    const result = await host.context().aive.project.validate(doc);
+    assert.ok(result.warnings.some((w) => w.source === "good"));
+    assert.ok((await host.context().validate!(doc)).warnings.some((w) => w.source === "good"));
+  });
+
+  test("ctx.setting reads the settings files once per context, a new context sees changes", async () => {
+    makeGood(env.builtinDir);
+    const host = await loadPlugins(opts({ enabled: ["good"] }));
+    const file = path.join(env.home, "settings.json");
+    fs.writeFileSync(file, JSON.stringify({ plugins: { good: { level: 5 } } }));
+    const ctx = host.context();
+    assert.equal(ctx.setting("plugins.good.level"), 5);
+    fs.writeFileSync(file, JSON.stringify({ plugins: { good: { level: 8 } } }));
+    assert.equal(ctx.setting("plugins.good.level"), 5, "same context: remembered");
+    assert.equal(host.context().setting("plugins.good.level"), 8, "new context: fresh read");
+  });
+
+  test("a failed settings read is not remembered", async () => {
+    makeGood(env.builtinDir);
+    const host = await loadPlugins(opts({ enabled: ["good"] }));
+    const file = path.join(env.home, "settings.json");
+    fs.writeFileSync(file, JSON.stringify({ plugins: { good: { level: "high" } } }));
+    const ctx = host.context();
+    assert.throws(() => ctx.setting("plugins.good.level"), AiveError);
+    fs.writeFileSync(file, JSON.stringify({ plugins: { good: { level: 2 } } }));
+    assert.equal(ctx.setting("plugins.good.level"), 2);
+  });
+
+  test("the SDK is frozen, and so are its groups", async () => {
+    const aive = (await loadPlugins(opts({ enabled: [] }))).context().aive;
+    assert.ok(Object.isFrozen(aive));
+    for (const group of [aive.paths, aive.project, aive.timeline, aive.edit, aive.media, aive.ffmpeg, aive.frames, aive.analysis, aive.fs, aive.process, aive.suggest]) assert.ok(Object.isFrozen(group));
+    assert.throws(() => { (aive as unknown as Record<string, unknown>)["version"] = "9"; }, TypeError);
+  });
+
+  test("a plugin setting with an invalid pattern makes the plugin an error, with the reason", async () => {
+    makePlugin(env.builtinDir, "badpat", { manifest: { settings: "settings.json" }, files: { "settings.json": JSON.stringify([{ key: "x", type: "string", default: "a", pattern: "(", explain: "x" }]) } });
+    makePlugin(env.builtinDir, "okpat", { manifest: { settings: "settings.json" }, files: { "settings.json": JSON.stringify([{ key: "x", type: "string", default: "ab", pattern: "[a-z]+", explain: "x" }]) } });
+    const host = await loadPlugins(opts({ enabled: ["badpat", "okpat"] }));
+    assert.equal(host.get("badpat")!.state, "error");
+    assert.match(host.get("badpat")!.reason!, /plugins\.badpat\.x.*regular expression/);
+    assert.equal(host.get("okpat")!.state, "enabled");
+    fs.writeFileSync(path.join(env.home, "settings.json"), JSON.stringify({ plugins: { okpat: { x: "ab1" } } }));
+    assert.throws(() => host.context().setting("plugins.okpat.x"), (e: unknown) => e instanceof AiveError && e.code === "SETTINGS_FILE_INVALID", "pattern is anchored: ab1 does not match [a-z]+");
+  });
+
+  test("importHooks lists the enabled plugins' import hooks and runs them with the context", async () => {
+    makePlugin(env.builtinDir, "indexer", {
+      manifest: { hooks: ["import"] },
+      main: `export default { import: async (media, ctx) => { ctx.aive.log("indexing " + media.id + " " + media.file + " " + media.reused + " " + (ctx.signal ? "signal" : "no-signal")); } };`,
+    });
+    makePlugin(env.builtinDir, "quiet", { main: `export default {};` });
+    makePlugin(env.builtinDir, "off", { manifest: { hooks: ["import"] }, main: `export default { import: async () => { throw new Error("must not run"); } };` });
+    const lines: string[] = [];
+    const host = await loadPlugins(opts({ enabled: ["indexer", "quiet"], log: (l: string) => lines.push(l) }));
+    const hooks = host.importHooks();
+    assert.deepEqual(hooks.map((h) => h.plugin), ["indexer"]);
+    assert.equal(host.get("indexer")!.state, "enabled");
+    assert.deepEqual(host.get("indexer")!.hooks, ["import"]);
+    await hooks[0]!.run({ id: "m1", file: "/x/a.mp4", reused: true, projectDir: "/x", ref: { path: "a.mp4" } }, host.context({ signal: new AbortController().signal }));
+    assert.deepEqual(lines, ["indexing m1 /x/a.mp4 true signal"]);
   });
 });
 

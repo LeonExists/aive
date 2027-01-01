@@ -1,10 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { AiveError } from "../../../src/core/errors.ts";
-import { timelineDuration } from "../../../src/core/timeline.ts";
-import { formatIssues, validateProject } from "../../../src/core/validate.ts";
-import type { Clip, GraphicsTrack, Project, VideoTrack } from "../../../src/core/types.ts";
-import { deleteRange, move, nextClipId, pack, remove, roughCut, split, trim, type OpResult } from "../../../plugins/cut/ops.ts";
+import { AiveError } from "../../src/core/errors.ts";
+import { timelineDuration } from "../../src/core/timeline.ts";
+import { formatIssues, validateProject } from "../../src/core/validate.ts";
+import type { Clip, GraphicsTrack, Project, VideoTrack } from "../../src/core/types.ts";
+import { deleteRange, deleteRanges, move, nextClipId, pack, remove, roughCut, split, trim, type OpResult } from "../../src/core/edit.ts";
 
 const info = (duration: number) => ({ duration, hasVideo: true, hasAudio: true, fingerprint: "x" });
 
@@ -459,5 +459,40 @@ describe("larger scenarios", () => {
     assert.equal(timelineDuration(project), acc / 1000);
     assert.match(summary, /200 clips/);
     await assertValid(project, "200-range rough cut");
+  });
+});
+
+describe("deleteRanges", () => {
+  test("several ranges in the ORIGINAL timeline equal deleting them last to first, with one summary", async () => {
+    const once = deleteRanges(fixture(), [[20, 27], [2, 4]], { ripple: true });
+    const byHand = deleteRange(deleteRange(fixture(), 20, 27, { ripple: true }).project, 2, 4, { ripple: true }).project;
+    assert.deepEqual(once.project, byHand);
+    assert.match(once.summary, /^Deleted 2 ranges \(9\.000 s: 0:02\.000–0:04\.000, 0:20\.000–0:27\.000\) on v1, a1, g1 \(ripple: /);
+    assert.equal(timelineDuration(once.project), 21);
+    await assertValid(once.project, "deleteRanges");
+  });
+
+  test("overlapping and touching ranges are merged; a single merged range is the same as deleteRange", () => {
+    const merged = deleteRanges(fixture(), [[12, 16], [10, 14], [16, 18]], { ripple: true });
+    const single = deleteRange(fixture(), 10, 18, { ripple: true });
+    assert.deepEqual(merged, single);
+  });
+
+  test("ranges that split the same clip keep ids unique; tracks option limits the edit; no ripple keeps positions", () => {
+    const { project } = deleteRanges(fixture(), [[12, 13], [15, 16]], { ripple: true, tracks: ["v1"] });
+    const ids = v1(project).clips.map((c) => c.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(ids.length, 5, "c2 became three pieces");
+    assert.equal(at(project, "c4"), 0);
+    assert.equal(timelineDuration(project), 28);
+    const flat = deleteRanges(fixture(), [[12, 13], [15, 16]], { ripple: false, tracks: ["v1"] });
+    assert.equal(at(flat.project, "c3"), 25);
+    assert.match(flat.summary, /no ripple/);
+  });
+
+  test("bad input: no ranges, a reversed or negative range", () => {
+    assert.throws(() => deleteRanges(fixture(), [], { ripple: true }), code("RANGE_INVALID"));
+    assert.throws(() => deleteRanges(fixture(), [[1, 2], [5, 4]], { ripple: true }), code("RANGE_INVALID"));
+    assert.throws(() => deleteRanges(fixture(), [[-1, 2]], { ripple: true }), code("RANGE_INVALID"));
   });
 });

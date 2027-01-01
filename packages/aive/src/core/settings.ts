@@ -14,11 +14,14 @@ export type SettingType = "string" | "number" | "boolean" | "string[]";
 
 /**
  * Metadata for one setting.
- * `integer` requires a whole number; `enum` restricts string values; `min`/`max` bound numbers.
+ * `integer` requires a whole number; `enum` restricts string values; `pattern` is a regular expression for string
+ * values; `min`/`max` bound numbers.
  */
 export interface SettingDef {
   key: string; type: SettingType; default: unknown; explain: string;
   enum?: readonly string[]; min?: number; max?: number; integer?: boolean;
+  /** Regular expression (source text) the WHOLE string value must match: it is anchored as `^(?:pattern)$`. */
+  pattern?: string;
 }
 
 /** Where the resolved value came from. */
@@ -60,6 +63,29 @@ export const CORE_SETTINGS: readonly SettingDef[] = [
     explain: "Long renders are split into segments of this length so they can resume after a failure." },
   { key: "frames.width", type: "number", default: 960, min: 0, integer: true,
     explain: "Width of images made by `aive frames`; height adjusts automatically; 0 = full output size." },
+  { key: "vision.baseFps", type: "number", default: 0.1, min: 0.01, max: 2,
+    explain: "How many frames per second the index samples besides scene changes (0.1 = one every 10 s); higher finds more detail but takes longer." },
+  { key: "vision.zoomFps", type: "number", default: 4, min: 1, max: 10,
+    explain: "How many frames per second a close look (`aive vision zoom`) samples inside the range Claude asks about." },
+  { key: "vision.cellWidth", type: "number", default: 320, min: 96, max: 960, integer: true,
+    explain: "Width of each picture on a contact sheet (the overview image Claude looks at); wider is sharper but costs more." },
+  { key: "vision.grid", type: "string", default: "4x4", pattern: "^[1-8]x[1-8]$",
+    explain: "Columns x rows of pictures on one contact sheet, e.g. 4x4 = 16 pictures; written as 4x4, 3x2 and so on (1 to 8 each)." },
+  { key: "vision.tokenBudget", type: "number", default: 20000, min: 1000, max: 200000, integer: true,
+    explain: "Rough limit of image tokens one look may cost Claude; aive splits bigger looks into several steps." },
+  { key: "vision.sceneThreshold", type: "number", default: 10, min: 1, max: 100,
+    explain: "How big a picture change counts as a new shot (lower finds more shots, higher finds only obvious cuts)." },
+  { key: "transcript.enabled", type: "boolean", default: true,
+    explain: "Transcribe speech (with a word-by-word timeline) when you import a video; turn off to skip it." },
+  { key: "transcript.model", type: "string", default: "base",
+    enum: ["tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v3-turbo"],
+    explain: "Which speech-recognition model to use: tiny and base are fastest but make more mistakes; small and medium are more accurate and slower; large-v3-turbo is the most accurate. Names ending in .en understand English only and are a bit faster." },
+  { key: "transcript.language", type: "string", default: "auto",
+    explain: "Spoken language: auto lets the model detect it, or give a language code like en, de, fr, es." },
+  { key: "transcript.gpu", type: "boolean", default: false,
+    explain: "Use the graphics chip for speech recognition (Mac: Metal). About twice as fast with the same words; the Mac then keeps a shader cache in its own system cache folder, outside aive's folder. Off keeps everything inside aive." },
+  { key: "transcript.chunkSeconds", type: "number", default: 600, min: 60, max: 3600, integer: true,
+    explain: "Long recordings are transcribed in pieces of this length so an interruption loses little work." },
   { key: "workflow.roughCutFirst", type: "boolean", default: true,
     explain: "Claude makes a rough cut first and stops for your review before adding zooms, visuals and music." },
   { key: "plugins.enabled", type: "string[]",
@@ -73,6 +99,8 @@ export const CORE_SETTINGS: readonly SettingDef[] = [
 function constraintMsg(def: SettingDef, value: unknown): string | undefined {
   if (def.enum !== undefined && !def.enum.includes(value as string))
     return `"${value}" is not allowed; allowed values: ${def.enum.join(", ")}`;
+  if (def.pattern !== undefined && typeof value === "string" && !new RegExp(`^(?:${def.pattern})$`).test(value))
+    return `"${value}" is not in the expected form (pattern ${def.pattern})`;
   if (typeof value === "number") {
     if (def.integer && !Number.isInteger(value)) return `${value} must be a whole number`;
     if (def.min !== undefined && value < def.min) return `${value} is below minimum ${def.min}`;
@@ -232,6 +260,15 @@ function mergedDefs(extraDefs: readonly SettingDef[]): readonly SettingDef[] {
       throw new AiveError("SETTING_INVALID",
         `Default for "${def.key}" is not a finite number.`,
         "Use a finite number as the default.");
+    if (def.pattern !== undefined) {
+      if (def.type !== "string") throw new AiveError("SETTING_INVALID",
+        `Setting "${def.key}" has a pattern but is of type ${def.type}.`, "Patterns only apply to string settings; remove the pattern.");
+      try { new RegExp(`^(?:${def.pattern})$`); }
+      catch (e) {
+        throw new AiveError("SETTING_INVALID",
+          `The pattern of "${def.key}" is not a valid regular expression: ${(e as Error).message}`, "Fix the pattern in your plugin setting definition.");
+      }
+    }
     const msg = constraintMsg(def, def.default);
     if (msg) throw new AiveError("SETTING_INVALID",
       `Default for "${def.key}": ${msg}.`, "Fix the default in your plugin setting definition.");

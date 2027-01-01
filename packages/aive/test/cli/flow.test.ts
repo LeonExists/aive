@@ -135,13 +135,17 @@ describe("cli flow", () => {
     assert.equal((JSON.parse((await cli(["frames", "--media", "m9", "0", "--json"])).stdout) as { error: { code: string } }).error.code, "MEDIA_UNKNOWN");
   });
 
-  it("frames rejects too many frames, --grid and an invalid project", async () => {
+  it("frames rejects too many frames and an invalid project; --grid now produces a sheet", async () => {
     const many = await cli(["frames", "0-100@10", "--json"]);
     assert.equal(many.code, 1);
     assert.equal((JSON.parse(many.stdout) as { error: { code: string } }).error.code, "TOO_MANY_FRAMES");
-    const grid = await cli(["frames", "1", "--grid"]);
-    assert.equal(grid.code, 1);
-    assert.match(grid.stderr, /Phase 2/);
+    // --grid is implemented in Phase 2 — it should succeed and produce a sheet
+    const grid = await cli(["frames", "1", "--grid", "--json"]);
+    assert.equal(grid.code, 0, grid.stderr);
+    const gridData = JSON.parse(grid.stdout) as { ok: boolean; data: { sheets: { tokens: number }[]; totalTokens: number } };
+    assert.equal(gridData.ok, true);
+    assert.ok(gridData.data.sheets.length >= 1, "expected at least one sheet");
+    assert.ok(gridData.data.sheets[0]!.tokens > 0, "tokens should be > 0");
     assert.equal((await cli(["frames", "abc"])).code, 1);
   });
 

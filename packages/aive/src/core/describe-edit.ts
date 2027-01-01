@@ -3,7 +3,7 @@
  * diffing the previous version with the current file, e.g. `Manual edit: c2.at 9→10; c3 added on v1; output.fps 30→25`.
  */
 import { readProjectRaw } from "./project.ts";
-import { currentVersion, readVersion } from "./versions.ts";
+import { currentVersion, readVersion, saveVersion, type Version } from "./versions.ts";
 
 type Obj = Record<string, unknown>;
 
@@ -95,4 +95,12 @@ export async function manualEditMessage(dir: string): Promise<string> {
   } catch {
     return "Manual edit of project file";
   }
+}
+
+/**
+ * Saves a version when the project file was edited by hand since the last one (null when unchanged). Without a
+ * `message` the changelog line says what changed (`Manual edit: c2.at 9→10; c3 added on v1`). Does not validate.
+ */
+export async function saveManualEdit(dir: string, message?: string, why?: string): Promise<Version | null> {
+  return saveVersion(dir, { message: message ?? (await manualEditMessage(dir)), ...(why === undefined ? {} : { why }), source: "auto" });
 }

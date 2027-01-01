@@ -13,6 +13,7 @@ import {
   explainSetting,
   coerceSetting,
   CORE_SETTINGS,
+  checkSettingDefs,
 } from "../../src/core/settings.ts";
 import { AiveError } from "../../src/core/errors.ts";
 
@@ -66,6 +67,36 @@ test("CORE_SETTINGS: contains the required keys", () => {
     "plugins.enabled",
   ]) {
     assert.ok(keys.includes(expected), `missing key: ${expected}`);
+  }
+});
+
+test("CORE_SETTINGS: Phase 2 vision and transcript settings", () => {
+  const def = (key: string) => CORE_SETTINGS.find((s) => s.key === key)!;
+  assert.deepEqual(
+    ["vision.baseFps", "vision.zoomFps", "vision.cellWidth", "vision.grid", "vision.tokenBudget", "vision.sceneThreshold", "transcript.enabled", "transcript.model", "transcript.language", "transcript.chunkSeconds"].map((k) => def(k).default),
+    [0.1, 4, 320, "4x4", 20000, 10, true, "base", "auto", 600],
+  );
+  assert.deepEqual([def("vision.baseFps").min, def("vision.baseFps").max, def("vision.zoomFps").min, def("vision.zoomFps").max], [0.01, 2, 1, 10]);
+  assert.deepEqual([def("vision.cellWidth").min, def("vision.cellWidth").max, def("vision.cellWidth").integer], [96, 960, true]);
+  assert.deepEqual([def("vision.tokenBudget").min, def("vision.tokenBudget").max, def("vision.sceneThreshold").min, def("vision.sceneThreshold").max], [1000, 200000, 1, 100]);
+  assert.deepEqual([def("transcript.chunkSeconds").min, def("transcript.chunkSeconds").max], [60, 3600]);
+  assert.deepEqual(def("transcript.model").enum, ["tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large-v3-turbo"]);
+});
+
+test("CORE_SETTINGS: vision.grid only accepts COLSxROWS with 1 to 8 each (commands and settings files)", () => {
+  const { dir, cleanup } = makeTmpHome();
+  try {
+    const def = CORE_SETTINGS.find((d) => d.key === "vision.grid")!;
+    for (const ok of ["1x1", "4x4", "8x2"]) assert.equal(coerceSetting(def, ok), ok);
+    for (const bad of ["0x4", "9x1", "4x", "4 x 4", "4x4x4", "ab", ""]) {
+      assert.throws(() => coerceSetting(def, bad), (e: unknown) => e instanceof AiveError && /vision\.grid|expected form/.test(e.message), bad);
+      fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ vision: { grid: bad } }));
+      assert.throws(() => loadSettings(), (e: unknown) => e instanceof AiveError && e.code === "SETTINGS_FILE_INVALID" && /vision\.grid/.test(e.message), bad);
+    }
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ vision: { grid: "3x2" } }));
+    assert.equal(loadSettings().get("vision.grid"), "3x2");
+  } finally {
+    cleanup();
   }
 });
 
@@ -977,4 +1008,16 @@ test("extraDefs: setSetting and explainSetting accept plugin defs", () => {
   } finally {
     cleanup();
   }
+});
+
+test("pattern: anchored to the whole value, validated when the plugin's defs are checked", () => {
+  const def = (pattern: string, dflt = "4x4") => ({ key: "p.grid", type: "string" as const, default: dflt, explain: "x", pattern });
+  assert.equal(coerceSetting(def("[1-8]x[1-8]"), "4x4"), "4x4");
+  for (const bad of ["a4x4", "4x4b", "4x4\n4x4", "44x4"]) assert.throws(() => coerceSetting(def("[1-8]x[1-8]"), bad), AiveError, bad);
+  assert.equal(coerceSetting(def("a|b", "a"), "b"), "b");
+  assert.throws(() => coerceSetting(def("a|b", "a"), "ab"), AiveError, "alternation must not escape the anchors");
+  assert.throws(() => checkSettingDefs([def("[1-8x")]), (e: unknown) => e instanceof AiveError && e.code === "SETTING_INVALID" && /regular expression/.test(e.message));
+  assert.throws(() => checkSettingDefs([def("[1-8]x[1-8]", "nope")]), (e: unknown) => e instanceof AiveError && /default/i.test(e.message));
+  assert.throws(() => checkSettingDefs([{ key: "p.n", type: "number", default: 1, explain: "x", pattern: "1" }]), (e: unknown) => e instanceof AiveError && /pattern/.test(e.message));
+  assert.doesNotThrow(() => checkSettingDefs([def("[1-8]x[1-8]")]));
 });

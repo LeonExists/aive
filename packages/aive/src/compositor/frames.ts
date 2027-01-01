@@ -99,20 +99,27 @@ export interface RenderFrameOptions {
   signal?: AbortSignal;
   /** Shared cap on concurrent ffmpeg processes (one per visible layer). Default: unlimited. */
   limit?: Limiter;
+  /**
+   * Render at this size instead of the project output size. All layer plans are computed for
+   * this size, so ffmpeg scales each clip during decode rather than in JS — efficient for thumbnails.
+   * Defaults to the project's output dimensions.
+   */
+  targetSize?: { width: number; height: number };
 }
 
 /**
- * Renders output frame `index` at full output size: all visible video clips at that frame,
- * transformed and layered bottom to top over the background. Returns RGBA, alpha 255.
- * Exactly the frame the renderer produces for `index`: each layer is the video reader's frame for the
- * clip's frame `index − clipFrames(rc).first` (see reader.ts for the selection rule).
+ * Renders output frame `index` at `opts.targetSize` (default: the project's output size): all visible
+ * video clips at that frame, transformed and layered bottom to top over the background.
+ * Returns RGBA, alpha 255. Exactly the frame the renderer produces for `index` at the target size.
  * The buffer is **read-only**: it may be a decoder's own buffer (not copied).
  * @throws AiveError MEDIA_UNKNOWN (clip names a media id the project lacks), MEDIA_NOT_FOUND,
  *   TRANSFORM_INVALID, and the reader's errors (FFMPEG_FAILED, FRAME_UNAVAILABLE, FRAME_SEEK_FAILED, FFMPEG_ABORTED).
  */
 export async function renderFrame(projectDir: string, project: Project, index: number, opts: RenderFrameOptions = {}): Promise<Buffer> {
-  const { width, height, fps } = project.output;
-  const out = { width, height };
+  const { width: outW, height: outH, fps } = project.output;
+  const renderW = opts.targetSize?.width ?? outW;
+  const renderH = opts.targetSize?.height ?? outH;
+  const out = { width: renderW, height: renderH };
   const background = parseHexColor(project.output.background ?? "#000000");
   const visible = activeAtFrame(project, index, fps).video;
   const run = opts.limit ?? (<T>(task: () => Promise<T>) => task());
@@ -133,7 +140,7 @@ export async function renderFrame(projectDir: string, project: Project, index: n
       return { data, width: plan.width, height: plan.height, x: plan.x, y: plan.y, opacity: plan.opacity, opaque: !src.hasAlpha };
     }),
   );
-  return composite(layers.filter((l): l is CompositeLayer => l !== null), { width, height, background });
+  return composite(layers.filter((l): l is CompositeLayer => l !== null), { width: renderW, height: renderH, background });
 }
 
 /** Options for {@link renderFrames}. */
@@ -245,6 +252,82 @@ export async function renderFrames(projectDir: string, project: Project, times: 
   return files.map((file, i) => ({ t: times[i]!, frame: frameAt(times[i]!, fps), path: file }));
 }
 
+/* -------------------------------------------------------------------------- */
+/* Buffer-returning variants (no PNG writing; used by contact sheets)          */
+/* -------------------------------------------------------------------------- */
+
+/** Options shared by {@link renderFrameImages} and {@link renderSourceFrameImages}. */
+export interface ImageFrameOptions {
+  /** Shrink pictures to this width (aspect preserved). 0 or absent = full output size. */
+  width?: number;
+  /** Aborting stops all decoders; the call rejects with FFMPEG_ABORTED. */
+  signal?: AbortSignal;
+}
+
+/** One decoded picture returned by {@link renderFrameImages} or {@link renderSourceFrameImages}. */
+export interface ImageFrame {
+  /** The requested time in seconds. */
+  t: number;
+  /** Output frame index (timeline mode only). */
+  frame?: number;
+  /** RGBA pixel data, ready to pass to a contact sheet renderer or png encoder. */
+  image: { data: Buffer; width: number; height: number };
+}
+
+/**
+ * Renders the frames showing at `times` (seconds) and returns them as in-memory RGBA buffers
+ * (no PNG files written). Reuses the same rendering path as {@link renderFrames}.
+ *
+ * @throws AiveError TIME_INVALID, plus everything {@link renderFrame} throws.
+ */
+export async function renderFrameImages(projectDir: string, project: Project, times: number[], opts: ImageFrameOptions = {}): Promise<ImageFrame[]> {
+  const { width: outW, height: outH, fps } = project.output;
+  for (const t of times) {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new AiveError("TIME_INVALID", `Cannot render a frame at time ${t}.`, "Use times of 0 seconds or more.", { t });
+    }
+  }
+  // Compute target size: ffmpeg scales each clip during decode (no JS downscale)
+  const targetW = opts.width !== undefined && opts.width > 0 ? Math.floor(opts.width) : undefined;
+  const targetSize = targetW !== undefined && targetW < outW
+    ? { width: targetW, height: Math.max(1, Math.round(outH * targetW / outW)) }
+    : undefined;
+
+  const stop = new AbortController();
+  const onOuterAbort = (): void => stop.abort();
+  opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  if (opts.signal?.aborted) stop.abort();
+  const limit = limiter(DEFAULT_CONCURRENCY);
+  let failure: { err: unknown } | undefined;
+
+  const results: ImageFrame[] = new Array<ImageFrame>(times.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < times.length && !stop.signal.aborted; i = next++) {
+      const t = times[i]!;
+      try {
+        const frame = frameAt(t, fps);
+        const rgba = await renderFrame(projectDir, project, frame, { signal: stop.signal, limit, targetSize });
+        const w = targetSize?.width ?? outW;
+        const h = targetSize?.height ?? outH;
+        results[i] = { t, frame, image: { data: rgba, width: w, height: h } };
+      } catch (err) {
+        failure ??= { err };
+        stop.abort();
+        return;
+      }
+    }
+  };
+  try {
+    await Promise.allSettled(Array.from({ length: Math.min(DEFAULT_CONCURRENCY, Math.max(1, times.length)) }, worker));
+  } finally {
+    opts.signal?.removeEventListener("abort", onOuterAbort);
+  }
+  if (failure) throw failure.err;
+  if (stop.signal.aborted) throw new AiveError("FFMPEG_ABORTED", "Rendering frames was cancelled.", "Run the command again.");
+  return results;
+}
+
 /** One picture of a media file's own footage, from {@link renderSourceFrames}. */
 export interface RenderedSourceFrame {
   /** The requested source time in seconds. */
@@ -284,4 +367,72 @@ export async function renderSourceFrames(projectDir: string, project: Project, m
     return { rgba, width: plan.width, height: plan.height, name: sourceFrameFileName(mediaId, t) };
   });
   return files.map((path, i) => ({ t: times[i]!, path }));
+}
+
+/**
+ * Renders the pictures of media `mediaId` at `times` (source seconds) and returns them as
+ * in-memory RGBA buffers (no PNG files written). Reuses the same reader path as {@link renderSourceFrames}.
+ *
+ * @throws AiveError MEDIA_UNKNOWN, MEDIA_UNREADABLE, TIME_INVALID, TIME_BEYOND_MEDIA, plus the reader's errors.
+ */
+export async function renderSourceFrameImages(projectDir: string, project: Project, mediaId: string, times: number[], opts: ImageFrameOptions = {}): Promise<ImageFrame[]> {
+  const ref = Object.hasOwn(project.media, mediaId) ? project.media[mediaId] : undefined;
+  if (!ref) {
+    throw new AiveError("MEDIA_UNKNOWN", `The project does not list media "${mediaId}".`, `Media ids: ${Object.keys(project.media).join(", ") || "none yet; run \`aive import <file>\`"}.`, { media: mediaId });
+  }
+  if (ref.info?.hasVideo === false) {
+    throw new AiveError("MEDIA_UNREADABLE", `Media "${mediaId}" has no video picture, so there are no frames to look at.`, "Use a video or image file.", { media: mediaId });
+  }
+  const duration = ref.info?.duration;
+  const late = duration === undefined ? undefined : times.find((t) => t >= duration);
+  if (late !== undefined && duration !== undefined) {
+    throw new AiveError("TIME_BEYOND_MEDIA", `Time ${formatTime(late)} is past the end of media "${mediaId}" (${formatTime(duration)} long).`,
+      `Use times before ${formatTime(duration)}.`, { media: mediaId, t: late, duration });
+  }
+  for (const t of times) {
+    if (!Number.isFinite(t) || t < 0) {
+      throw new AiveError("TIME_INVALID", `Cannot render a frame at time ${t}.`, "Use times of 0 seconds or more.", { t });
+    }
+  }
+  const file = resolveMediaPath(projectDir, ref, "source");
+  const src = await pictureSource(project, mediaId, file);
+  // Compute target size: let ffmpeg scale during decode (no JS downscale)
+  const targetW = opts.width !== undefined && opts.width > 0 ? Math.floor(opts.width) : undefined;
+  const targetSize = targetW !== undefined && targetW < src.size.width
+    ? { width: targetW, height: Math.max(1, Math.round(src.size.height * targetW / src.size.width)) }
+    : src.size;
+  const plan = planLayer(src.size, undefined, targetSize);
+  const { size: _size, hasAlpha: _alpha, ...video } = src;
+
+  const stop = new AbortController();
+  const onOuterAbort = (): void => stop.abort();
+  opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  if (opts.signal?.aborted) stop.abort();
+  const limit = limiter(DEFAULT_CONCURRENCY);
+  let failure: { err: unknown } | undefined;
+
+  const results: ImageFrame[] = new Array<ImageFrame>(times.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < times.length && !stop.signal.aborted; i = next++) {
+      const t = times[i]!;
+      try {
+        if (!plan) throw new AiveError("FRAME_UNAVAILABLE", `Media "${mediaId}" has no visible picture.`, "Re-import the file.", { media: mediaId });
+        const rgba = await limit(() => readFrameAt({ ...video, path: file, origin: t, index: 0, fps: src.sourceFps ?? 30, plan }, { signal: stop.signal }));
+        results[i] = { t, image: { data: rgba, width: plan.width, height: plan.height } };
+      } catch (err) {
+        failure ??= { err };
+        stop.abort();
+        return;
+      }
+    }
+  };
+  try {
+    await Promise.allSettled(Array.from({ length: Math.min(DEFAULT_CONCURRENCY, Math.max(1, times.length)) }, worker));
+  } finally {
+    opts.signal?.removeEventListener("abort", onOuterAbort);
+  }
+  if (failure) throw failure.err;
+  if (stop.signal.aborted) throw new AiveError("FFMPEG_ABORTED", "Rendering frames was cancelled.", "Run the command again.");
+  return results;
 }

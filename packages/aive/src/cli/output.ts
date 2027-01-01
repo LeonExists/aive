@@ -62,3 +62,31 @@ export function progress(text: string | null): void {
 export function log(line: string): void {
   writeLine(process.stderr, line);
 }
+
+/**
+ * Progress for plugin work (`ctx.aive.progress(label, fraction)`): a rewritten line on a terminal (throttled to
+ * about 10 updates a second), otherwise one plain stderr line per 10 % step and label, so a log shows how far long
+ * work is. Never writes to stdout.
+ */
+export function pluginProgress(opts: { tty?: boolean; now?: () => number; write?: (text: string | null) => void; log?: (line: string) => void } = {}): (label: string, fraction: number) => void {
+  const tty = opts.tty ?? process.stderr.isTTY === true;
+  const now = opts.now ?? Date.now;
+  const write = opts.write ?? progress;
+  const out = opts.log ?? log;
+  const lastStep = new Map<string, number>();
+  let lastShown = -Infinity;
+  return (label, fraction) => {
+    const pct = Math.round(Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0)) * 100);
+    if (tty) {
+      const t = now();
+      if (pct < 100 && t - lastShown < 100) return;
+      lastShown = t;
+      write(`${label} ${pct}%`);
+      return;
+    }
+    const step = Math.floor(pct / 10);
+    if (step === (lastStep.get(label) ?? -1)) return; // same step again; a step backwards (work restarted) is shown again
+    lastStep.set(label, step);
+    out(`${label} ${step * 10}%`);
+  };
+}

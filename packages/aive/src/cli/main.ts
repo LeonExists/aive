@@ -14,8 +14,8 @@ import { CORE_VERSION } from "../core/version.ts";
 import { loadPlugins, RESERVED_COMMANDS, type PluginHost } from "../plugins/host.ts";
 import { CORE_COMMANDS, PLACEHOLDERS } from "./commands/index.ts";
 import { overview, usageOf } from "./commands/help.ts";
-import type { CliContext, CommandInfo, CoreCommand } from "./commands/shared.ts";
-import { log, printError, printResult, progress } from "./output.ts";
+import { withAbortOnSignals, type CliContext, type CommandInfo, type CoreCommand } from "./commands/shared.ts";
+import { log, pluginProgress, printError, printResult, progress } from "./output.ts";
 
 /** The global flags and the command line split into command and its arguments. */
 interface Split {
@@ -80,7 +80,7 @@ function tryFindProject(start: string): string | undefined {
  * that reads settings; `warning` is the message for commands that never do (printed by `main` in that case only).
  */
 async function loadHost(projectDir: string | undefined, reserved: string[]): Promise<{ host: PluginHost; warning?: string }> {
-  const opts = { reservedCommands: reserved, ...(projectDir === undefined ? {} : { projectDir }) };
+  const opts = { reservedCommands: reserved, log, progress: pluginProgress(), ...(projectDir === undefined ? {} : { projectDir }) };
   try {
     return { host: await loadPlugins(opts) };
   } catch (err) {
@@ -151,7 +151,13 @@ export async function main(argv: string[], cwd: string = process.cwd()): Promise
       return 0;
     }
     if (plugin !== undefined) {
-      printResult(await plugin.run(split.rest, host.context()), json);
+      let result;
+      try {
+        result = await withAbortOnSignals((signal) => plugin.run(split.rest, host.context({ signal })));
+      } finally {
+        progress(null);
+      }
+      printResult(result, json);
       warnIfUnread();
       return 0;
     }

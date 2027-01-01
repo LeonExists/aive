@@ -1,5 +1,5 @@
 /**
- * Edit operations of the built-in `cut` plugin: pure functions on the project data.
+ * Pure timeline edit operations (trim, split, remove, deleteRange, move, pack, roughCut) on the project data. Core owns them so plugins (cut, silence-filler, …) use them through `ctx.aive.edit`.
  *
  * Every operation takes a project and returns `{ project, summary }`: a NEW project (the input is
  * never changed) and a one-line human description that the CLI uses as the changelog "what".
@@ -7,10 +7,10 @@
  * source [in, out) at timeline `at` and occupies [at, at + out - in); ranges are half-open.
  * User errors throw {@link AiveError} with a hint.
  */
-import { AiveError } from "../../src/core/errors.ts";
-import { closest } from "../../src/core/suggest.ts";
-import { clipRange, formatTime } from "../../src/core/timeline.ts";
-import type { AudioTrack, Clip, GraphicsItem, GraphicsTrack, Project, Seconds, Track, VideoTrack } from "../../src/core/types.ts";
+import { AiveError } from "./errors.ts";
+import { closest } from "./suggest.ts";
+import { clipRange, formatTime } from "./timeline.ts";
+import type { AudioTrack, Clip, GraphicsItem, GraphicsTrack, Project, Seconds, Track, VideoTrack } from "./types.ts";
 
 /** Result of every operation. */
 export interface OpResult {
@@ -326,6 +326,45 @@ function cutGraphicsTrack(track: GraphicsTrack, a: Seconds, b: Seconds, ripple: 
   track.items = out;
 }
 
+/** Validates and rounds one range to the millisecond grid. */
+function checkedRange(a: Seconds, b: Seconds): [Seconds, Seconds] {
+  const from = r3(a);
+  const to = r3(b);
+  checkFinite("a", from);
+  checkFinite("b", to);
+  if (from < 0 || !(from < to)) {
+    throw badRange(`Cannot delete ${span(from, to)}: need 0 <= start < end.`, "Write the range as start-end with start before end, e.g. 1:00-1:30.", { a: from, b: to });
+  }
+  return [from, to];
+}
+
+/** Deletes the given ranges (already checked, sorted and non-overlapping) from the tracks; later ranges first so earlier times stay valid. */
+function deleteRangesIn(p: Project, ranges: [Seconds, Seconds][], opts: { ripple: boolean; tracks?: string[] }): { targets: Track[]; counts: Counts } {
+  const targets: Track[] = opts.tracks
+    ? [...new Set(opts.tracks)].map((id) => findTrack(p, id))
+    : p.tracks.filter((t) => isClipTrack(t) || opts.ripple);
+  const counts: Counts = { removed: 0, trimmed: 0, split: 0, moved: 0 };
+  const newId = idAllocator(p);
+  for (const [from, to] of ranges.toReversed()) {
+    for (const track of targets) {
+      if (isClipTrack(track)) cutClipTrack(p, track, from, to, opts.ripple, newId, counts);
+      else cutGraphicsTrack(track, from, to, opts.ripple, counts);
+    }
+  }
+  return { targets, counts };
+}
+
+/** `2 removed, 1 trimmed, …` for the counts of a delete (empty parts left out). */
+function describeCounts(counts: Counts, ripple: boolean, shifted: string): string {
+  const parts = [
+    counts.removed > 0 ? `${counts.removed} removed` : "",
+    counts.trimmed > 0 ? `${counts.trimmed} trimmed` : "",
+    counts.split > 0 ? `${counts.split} split` : "",
+    ripple && counts.moved > 0 ? `${counts.moved} moved${shifted}` : "",
+  ].filter((s) => s !== "");
+  return parts.length > 0 ? parts.join(", ") : "no clips affected";
+}
+
 /**
  * Deletes timeline range [a, b) from the given tracks (default: every video and audio track, plus the
  * graphics tracks when `ripple` is on). Clips inside are removed, clips crossing an edge are trimmed, a clip
@@ -334,32 +373,33 @@ function cutGraphicsTrack(track: GraphicsTrack, a: Seconds, b: Seconds, ripple: 
  * touched, not even rippled, so pass all linked tracks (e.g. picture and sound) together.
  */
 export function deleteRange(project: Project, a: Seconds, b: Seconds, opts: { ripple: boolean; tracks?: string[] }): OpResult {
-  const from = r3(a);
-  const to = r3(b);
-  checkFinite("a", from);
-  checkFinite("b", to);
-  if (from < 0 || !(from < to)) {
-    throw badRange(`Cannot delete ${span(from, to)}: need 0 <= start < end.`, "Write the range as start-end with start before end, e.g. 1:00-1:30.", { a: from, b: to });
-  }
+  const [from, to] = checkedRange(a, b);
   const p = clone(project);
-  const targets: Track[] = opts.tracks
-    ? [...new Set(opts.tracks)].map((id) => findTrack(p, id))
-    : p.tracks.filter((t) => isClipTrack(t) || opts.ripple);
-  const counts: Counts = { removed: 0, trimmed: 0, split: 0, moved: 0 };
-  const newId = idAllocator(p);
-  for (const track of targets) {
-    if (isClipTrack(track)) cutClipTrack(p, track, from, to, opts.ripple, newId, counts);
-    else cutGraphicsTrack(track, from, to, opts.ripple, counts);
-  }
-  const parts = [
-    counts.removed > 0 ? `${counts.removed} removed` : "",
-    counts.trimmed > 0 ? `${counts.trimmed} trimmed` : "",
-    counts.split > 0 ? `${counts.split} split` : "",
-    opts.ripple && counts.moved > 0 ? `${counts.moved} moved ${delta(-r3(to - from))}` : "",
-  ].filter((s) => s !== "");
+  const { targets, counts } = deleteRangesIn(p, [[from, to]], opts);
   const where = targets.map((t) => t.id).join(", ") || "no tracks";
-  const what = parts.length > 0 ? parts.join(", ") : "no clips affected";
-  return { project: p, summary: `Deleted ${span(from, to)} on ${where} (${opts.ripple ? "ripple" : "no ripple"}: ${what})` };
+  return { project: p, summary: `Deleted ${span(from, to)} on ${where} (${opts.ripple ? "ripple" : "no ripple"}: ${describeCounts(counts, opts.ripple, ` ${delta(-r3(to - from))}`)})` };
+}
+
+/**
+ * Deletes several timeline ranges in one edit with one summary. Ranges are in the ORIGINAL timeline (before any of
+ * them is deleted); overlapping or touching ones are merged, then they are applied from the last to the first so
+ * ripple never shifts a range that is still to come. Same track rules as {@link deleteRange}.
+ */
+export function deleteRanges(project: Project, ranges: [Seconds, Seconds][], opts: { ripple: boolean; tracks?: string[] }): OpResult {
+  if (ranges.length === 0) throw badRange("No ranges to delete.", "Pass at least one start-end range.", {});
+  const merged: [Seconds, Seconds][] = [];
+  for (const [from, to] of ranges.map(([a, b]) => checkedRange(a, b)).sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = merged.at(-1);
+    if (last !== undefined && from <= last[1] + EPS) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  if (merged.length === 1) return deleteRange(project, merged[0]![0], merged[0]![1], opts);
+  const p = clone(project);
+  const { targets, counts } = deleteRangesIn(p, merged, opts);
+  const total = r3(merged.reduce((sum, [a, b]) => sum + (b - a), 0));
+  const shown = merged.length <= 4 ? merged.map(([a, b]) => span(a, b)).join(", ") : `${span(...merged[0]!)}, …, ${span(...merged.at(-1)!)}`;
+  const where = targets.map((t) => t.id).join(", ") || "no tracks";
+  return { project: p, summary: `Deleted ${plural(merged.length, "range")} (${total.toFixed(3)} s: ${shown}) on ${where} (${opts.ripple ? "ripple" : "no ripple"}: ${describeCounts(counts, opts.ripple, "")})` };
 }
 
 // ---------------------------------------------------------------------------

@@ -1,17 +1,9 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { AiveError } from "../core/errors.ts";
 import { globalPaths } from "../core/paths.ts";
-
-/** Number of trailing stderr lines kept in memory (3-hour jobs print a lot). */
-const STDERR_TAIL_LINES = 50;
-
-/** Longest partial stderr line kept while waiting for its newline. */
-const MAX_PENDING_CHARS = 16 * 1024;
-/** Grace period between SIGTERM and SIGKILL when aborting. */
-const KILL_GRACE_MS = 3000;
+import { runProcess } from "./process.ts";
 
 /** `name` with `.exe` appended on Windows. */
 function exe(name: string): string {
@@ -41,6 +33,12 @@ export interface RunFfmpegOptions {
   signal?: AbortSignal;
   /** Piped into ffmpeg's stdin (use `-i pipe:0`). Without it ffmpeg runs with `-nostdin`. */
   stdin?: NodeJS.ReadableStream;
+  /** Every stderr line (status lines included), before the tail filtering. */
+  onStderrLine?(line: string): void;
+  /** Every stdout line. stdout is only piped when this is set (e.g. with `-f … pipe:1` text output). */
+  onStdoutLine?(line: string): void;
+  /** Every raw stdout chunk, for binary output such as `-f rawvideo pipe:1`. stdout is only piped when this or `onStdoutLine` is set. */
+  onStdoutChunk?(chunk: Buffer): void;
 }
 
 /** Parses the position (seconds) out of an ffmpeg status line such as `time=00:01:02.50`. */
@@ -63,80 +61,38 @@ function isStatusLine(line: string): boolean {
  * @throws AiveError FFMPEG_FAILED on a non-zero exit (details: `args`, `stderrTail`),
  *   FFMPEG_ABORTED when `opts.signal` fires, FFMPEG_NOT_FOUND when the binary cannot be started.
  */
-export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<{ stderr: string }> {
+export async function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<{ stderr: string }> {
   const { ffmpeg } = resolveBinaries();
   const fullArgs = ["-hide_banner", ...(opts.stdin ? [] : ["-nostdin"]), ...args];
-  return new Promise((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      reject(new AiveError("FFMPEG_ABORTED", "ffmpeg was cancelled before it started.", "Run the command again."));
-      return;
+  let result;
+  try {
+    result = await runProcess(ffmpeg, fullArgs, {
+      ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+      ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+      ...(opts.onStdoutLine === undefined ? {} : { onStdoutLine: opts.onStdoutLine }),
+      ...(opts.onStdoutChunk === undefined ? {} : { onStdoutChunk: opts.onStdoutChunk }),
+      skipInTail: isStatusLine,
+      onStderrLine: (line) => {
+        opts.onStderrLine?.(line);
+        const secs = parseProgressSeconds(line);
+        if (secs !== undefined) opts.onProgress?.(secs);
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof AiveError)) throw err;
+    if (err.code === "TOOL_NOT_FOUND") {
+      throw new AiveError("FFMPEG_NOT_FOUND", `ffmpeg was not found (tried "${ffmpeg}").`,
+        "Install ffmpeg, put it on PATH, or set AIVE_FFMPEG to its full path.", { ffmpeg });
     }
-    const child = spawn(ffmpeg, fullArgs, {
-      stdio: [opts.stdin ? "pipe" : "ignore", "ignore", "pipe"],
-      windowsHide: true,
-    });
-    const tail: string[] = [];
-    const decoder = new StringDecoder("utf8");
-    let pending = "";
-    let aborted = false;
-    let killTimer: NodeJS.Timeout | undefined;
-
-    const onLine = (line: string): void => {
-      if (line === "") return;
-      const secs = parseProgressSeconds(line);
-      if (secs !== undefined) opts.onProgress?.(secs);
-      if (isStatusLine(line)) return;
-      tail.push(line);
-      if (tail.length > STDERR_TAIL_LINES) tail.shift();
-    };
-    child.stderr?.on("data", (chunk: Buffer) => {
-      const parts = (pending + decoder.write(chunk)).split(/[\r\n]+/);
-      pending = parts.pop() ?? "";
-      parts.forEach(onLine);
-      if (pending.length > MAX_PENDING_CHARS) {
-        onLine(pending.slice(0, MAX_PENDING_CHARS));
-        pending = "";
-      }
-    });
-
-    const onAbort = (): void => {
-      aborted = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-      killTimer.unref();
-    };
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
-
-    if (opts.stdin && child.stdin) {
-      child.stdin.on("error", () => {}); // ffmpeg may close its end early (EPIPE); the exit code tells the story
-      opts.stdin.pipe(child.stdin);
+    if (err.code === "PROCESS_ABORTED") {
+      throw new AiveError("FFMPEG_ABORTED", opts.signal?.aborted && err.message.includes("before it started") ? "ffmpeg was cancelled before it started." : "ffmpeg was cancelled.", "Run the command again.", { args: fullArgs });
     }
-
-    child.on("error", (err: NodeJS.ErrnoException) => {
-      clearTimeout(killTimer);
-      opts.signal?.removeEventListener("abort", onAbort);
-      if (err.code === "ENOENT") {
-        reject(new AiveError("FFMPEG_NOT_FOUND", `ffmpeg was not found (tried "${ffmpeg}").`,
-          "Install ffmpeg, put it on PATH, or set AIVE_FFMPEG to its full path.", { ffmpeg }));
-      } else reject(err);
-    });
-    child.on("close", (code, sig) => {
-      clearTimeout(killTimer);
-      opts.signal?.removeEventListener("abort", onAbort);
-      pending += decoder.end();
-      if (pending) onLine(pending);
-      const stderr = tail.join("\n");
-      if (aborted) {
-        reject(new AiveError("FFMPEG_ABORTED", "ffmpeg was cancelled.", "Run the command again.", { args: fullArgs }));
-      } else if (code === 0) {
-        resolve({ stderr });
-      } else {
-        reject(new AiveError("FFMPEG_FAILED", sig ? `ffmpeg was killed by signal ${sig}.` : `ffmpeg exited with code ${code}.`,
-          "Check the ffmpeg output in details.stderrTail; the input file may be damaged or an option unsupported.",
-          { args: fullArgs, stderrTail: stderr, ...(sig ? { signal: sig } : {}) }));
-      }
-    });
-  });
+    throw err;
+  }
+  if (result.code === 0) return { stderr: result.stderrTail };
+  throw new AiveError("FFMPEG_FAILED", result.signal ? `ffmpeg was killed by signal ${result.signal}.` : `ffmpeg exited with code ${result.code}.`,
+    "Check the ffmpeg output in details.stderrTail; the input file may be damaged or an option unsupported.",
+    { args: fullArgs, stderrTail: result.stderrTail, ...(result.signal ? { signal: result.signal } : {}) });
 }
 
 /**

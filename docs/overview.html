@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>aive after Phase 2</title>
+<meta name="claude:search" content="A one-page overview of aive, an AI-first video editor that Claude drives from the command line, as of the end of Phase 2. It explains what the tool can do today, how it works from import to render, how it was built with subagents, what quality to expect and how it compares to other video tools. Styled like an edit suite, with timecode labels and a clip timeline.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: an edit-suite page. A clip timeline with a playhead opens it; sections are "clips" labelled with timecodes; one column of short blocks. */
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #15181d;
+  --muted: #5b6473;
+  --line: #dde1e7;
+  --playhead: #e5484d;
+  --clip-a: #3b6fd8;
+  --clip-b: #2f9e7a;
+  --clip-c: #d4871f;
+  --clip-d: #7b5bd6;
+  --good: #1f8a5b;
+  --warn: #b7791f;
+  --todo: #8a93a3;
+  --chip-bg: #eef1f5;
+  --code-bg: #eef1f5;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111418; --panel: #181c22; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303a;
+    --playhead: #ff6369; --clip-a: #5b8df0; --clip-b: #3fbf93; --clip-c: #f0a443; --clip-d: #9b80f0;
+    --good: #43c28a; --warn: #e0a64a; --todo: #7d8696; --chip-bg: #222833; --code-bg: #1f252e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111418; --panel: #181c22; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2a303a;
+  --playhead: #ff6369; --clip-a: #5b8df0; --clip-b: #3fbf93; --clip-c: #f0a443; --clip-d: #9b80f0;
+  --good: #43c28a; --warn: #e0a64a; --todo: #7d8696; --chip-bg: #222833; --code-bg: #1f252e;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 16px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+.wrap { max-width: 880px; margin: 0 auto; display: grid; gap: 2.75rem; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.1rem, 6vw, 3.2rem); font-weight: 800; letter-spacing: -0.02em; }
+h2 { font-size: 1.6rem; font-weight: 700; }
+h3 { font-size: 1.05rem; font-weight: 700; }
+p { margin: 0; max-width: 65ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+a { color: var(--clip-a); }
+:focus-visible { outline: 2px solid var(--playhead); outline-offset: 2px; }
+
+/* Hero: the clip timeline */
+.hero { padding-top: 2.5rem; display: grid; gap: 1.25rem; }
+.tc { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+.lede { font-size: 1.15rem; color: var(--ink); }
+.timeline { position: relative; display: grid; gap: 6px; padding: 14px 12px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.ruler { display: flex; justify-content: space-between; }
+.track { display: flex; gap: 3px; height: 30px; }
+.track .label { width: 26px; flex: none; font: 600 0.7rem/30px var(--font-mono); color: var(--muted); }
+.clip { border-radius: 4px; color: #fff; font: 600 0.72rem/30px var(--font-mono); padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cut-gap { flex: 0 0 18px; border: 1px dashed var(--playhead); border-radius: 4px; }
+.playhead { position: absolute; top: 6px; bottom: 6px; left: 57%; width: 2px; background: var(--playhead); }
+.playhead::before { content: ""; position: absolute; top: -2px; left: -5px; border: 6px solid transparent; border-top-color: var(--playhead); }
+.caption { font-size: 0.85rem; color: var(--muted); }
+
+.tldr { display: grid; gap: 0.6rem; padding: 1.1rem 1.25rem; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--playhead); border-radius: 10px; }
+.tldr ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem; }
+
+/* Section header: timecode + title */
+.sec { display: grid; gap: 1rem; }
+.sec-head { display: grid; gap: 0.2rem; }
+
+/* Phase strip */
+.phases { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.phase { padding: 0.6rem 0.6rem 0.7rem; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); display: grid; gap: 0.25rem; min-width: 0; }
+.phase b { font: 700 0.82rem/1.2 var(--font-display); }
+.phase span { font-size: 0.75rem; color: var(--muted); line-height: 1.35; }
+.phase.done { border-color: var(--good); }
+.phase.done .pill { color: var(--good); }
+.pill { font: 600 0.68rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--todo); }
+@media (max-width: 640px) { .phases { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Ask cards */
+.asks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .asks { grid-template-columns: 1fr; } }
+.ask { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.9rem 1rem; display: grid; gap: 0.45rem; min-width: 0; align-content: start; }
+.ask .say { font-weight: 600; }
+.ask .say::before { content: "“"; color: var(--playhead); }
+.ask .say::after { content: "”"; color: var(--playhead); }
+.ask .does { font-size: 0.9rem; color: var(--muted); }
+.ask code { word-break: break-word; }
+
+/* Flow */
+.flow { display: grid; gap: 0; counter-reset: step; }
+.step { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); gap: 0.75rem; padding: 0.7rem 0; border-top: 1px solid var(--line); }
+.step:first-child { border-top: 0; }
+.step .n { counter-increment: step; font: 700 0.8rem/1.9rem var(--font-mono); color: #fff; background: var(--clip-a); border-radius: 6px; text-align: center; height: 1.9rem; }
+.step .n::before { content: counter(step); }
+.step:nth-child(2) .n { background: var(--clip-b); }
+.step:nth-child(3) .n { background: var(--clip-c); }
+.step:nth-child(4) .n { background: var(--clip-d); }
+.step:nth-child(5) .n { background: var(--playhead); }
+.step:nth-child(6) .n { background: var(--clip-a); }
+.step p { color: var(--muted); font-size: 0.95rem; }
+.step h3 { margin-bottom: 0.15rem; }
+
+/* Facts grid */
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fact { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 0.9rem; display: grid; gap: 0.1rem; }
+.fact b { font: 800 1.5rem/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.fact span { font-size: 0.8rem; color: var(--muted); line-height: 1.35; }
+
+/* Lists */
+.catches { display: grid; gap: 0.55rem; margin: 0; padding: 0; list-style: none; }
+.catches li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.1rem; padding: 0.7rem 0.9rem; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.catches li b { font-weight: 600; }
+.catches li span { color: var(--muted); font-size: 0.92rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.55rem 0.75rem; border-top: 1px solid var(--line); vertical-align: top; }
+thead th { border-top: 0; font: 700 0.75rem/1.3 var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.us td { background: color-mix(in srgb, var(--playhead) 7%, transparent); }
+
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .two { grid-template-columns: 1fr; } }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.9rem 1rem; display: grid; gap: 0.5rem; align-content: start; min-width: 0; }
+.box ul { margin: 0; padding-left: 1.05rem; display: grid; gap: 0.3rem; font-size: 0.93rem; }
+.box.good { border-top: 3px solid var(--good); }
+.box.warn { border-top: 3px solid var(--warn); }
+.mark { font: 600 0.7rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; }
+.box.good .mark { color: var(--good); }
+.box.warn .mark { color: var(--warn); }
+
+pre.cmd { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 0.8rem 1rem; overflow-x: auto; font: 0.82rem/1.55 var(--font-mono); }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .playhead { animation: scrub 6s ease-in-out infinite alternate; }
+  @keyframes scrub { from { left: 18%; } to { left: 84%; } }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<header class="hero">
+  <div class="tc">00:00:00:00 · PROJECT OVERVIEW · 1 JAN 2027</div>
+  <h1>aive: Claude edits your video</h1>
+  <p class="lede">You tell Claude what you want. It reads what is said, looks at what is on screen, edits one JSON file and renders an MP4. You watch in the browser and point at moments.</p>
+
+  <div class="timeline" aria-label="Illustration: an edit with one section cut out">
+    <div class="ruler tc"><span>0:00</span><span>0:30</span><span>1:05</span><span>1:35</span><span>2:10</span><span>2:45</span></div>
+    <div class="track"><div class="label">V1</div>
+      <div class="clip" style="flex:30;background:var(--clip-a)">Intro</div>
+      <div class="clip" style="flex:35;background:var(--clip-b)">Revenue chart</div>
+      <div class="cut-gap" title="removed: the phone part"></div>
+      <div class="clip" style="flex:35;background:var(--clip-c)">Three steps</div>
+      <div class="clip" style="flex:35;background:var(--clip-d)">Key finding</div>
+      <div class="clip" style="flex:15;background:var(--clip-a)">Outro</div>
+    </div>
+    <div class="playhead" aria-hidden="true"></div>
+  </div>
+  <p class="caption">The Phase 2 test in one picture: Claude was asked to “remove the part where I look at my phone”. It found the scene from the footage alone and cut exactly its 900 frames. The dashed slot is where the phone scene was.</p>
+
+  <div class="tldr">
+    <h3>TL;DR</h3>
+    <ul>
+      <li><b>2 of 6 phases done.</b> Core engine, cutting, transcript, shot detection and “cut by content” all work.</li>
+      <li><b>You can use it today</b> to cut long recordings down, remove moments by describing them, and drop pauses and “um”s.</li>
+      <li><b>Still missing:</b> zooms, music, captions, graphics and a proper installer (Phases 3 to 5).</li>
+    </ul>
+  </div>
+</header>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:00:10:00 · WHERE WE ARE</div><h2>Roadmap</h2></div>
+  <div class="phases">
+    <div class="phase done"><span class="pill">Done</span><b>1 · Engine + cut</b><span>Project file, frame-exact render, undo, preview</span></div>
+    <div class="phase done"><span class="pill">Done</span><b>2 · Vision + transcript</b><span>Whisper, shots, contact sheets, find by content</span></div>
+    <div class="phase"><span class="pill">Next</span><b>3 · Zoom, audio</b><span>Punch-ins, B-roll, music, loudness, style.md</span></div>
+    <div class="phase"><span class="pill">Later</span><b>4 · Visuals</b><span>Animated charts, captions, 9:16 Shorts</span></div>
+    <div class="phase"><span class="pill">Later</span><b>5 · Polish</b><span>Installer, all skills, 6 more plugins</span></div>
+    <div class="phase"><span class="pill">Later</span><b>6 · Launch</b><span>Demo video made with aive, posts</span></div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:00:20:00 · WHAT YOU CAN DO TODAY</div><h2>Things you can ask for</h2></div>
+  <div class="asks">
+    <div class="ask"><div class="say">Cut this 3-hour recording down to the good parts</div><div class="does">Claude reads the transcript and shot list, builds a rough cut, stops for your check, then renders. Sources up to 3 hours are tested.</div><code>aive cut rough m1 0:10:00-0:12:00,1:30:00-1:31:30</code></div>
+    <div class="ask"><div class="say">Remove the part where I look at my phone</div><div class="does">The vision helper has described every shot. Claude searches the descriptions, cuts the match and checks the cut visually.</div><code>aive vision find "look at my phone"</code></div>
+    <div class="ask"><div class="say">Take out the pauses and the ums</div><div class="does">Finds silences and filler words (English and German), shows you the total first, then cuts them in one undoable step. Music beds stay untouched.</div><code>aive silence detect --fillers</code></div>
+    <div class="ask"><div class="say">Cut where I say “one second”</div><div class="does">Searches the spoken words and gives the time in the source and in the edit.</div><code>aive transcript search "one second"</code></div>
+    <div class="ask"><div class="say">Show me the cuts</div><div class="does">One image row per cut: 1 s before, last frame before, first frame after, 1 s after. Claude can check its own work.</div><code>aive vision verify --cuts</code></div>
+    <div class="ask"><div class="say">Here, at this moment</div><div class="does">Click the timeline in the browser preview. Claude reads exactly which frame and which clip you mean.</div><code>aive preview</code> → <code>aive cursor</code></div>
+    <div class="ask"><div class="say">Undo that</div><div class="does">Every edit is a version with a what and a why in <code>changelog.md</code>. Undo never deletes history.</div><code>aive undo</code></div>
+    <div class="ask"><div class="say">Describe this video</div><div class="does">Claude reads a text timeline: each shot with its time, what is on screen and what is said. No images in the main chat.</div><code>aive vision show m1</code></div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:00:40:00 · HOW IT WORKS</div><h2>From footage to MP4</h2></div>
+  <div class="flow">
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Import</h3><p>ffmpeg reads the file. Phone footage with a variable frame rate is converted to a clean copy. A small proxy is made for the preview.</p></div></div>
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Index (automatic, at import)</h3><p>Whisper turns speech into words with timestamps. A scene scan finds the shots. Frames are packed into labelled contact sheets. All of it is cached per file, so importing again is free.</p></div></div>
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Look (vision helper)</h3><p>A separate Claude helper reads the contact sheets, writes a short description of each shot and answers questions in text. The main conversation stays small and only reads text.</p></div></div>
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Edit (one JSON file)</h3><p>Claude changes <code>project.aive.json</code> directly or with <code>aive cut</code>. <code>aive validate</code> reports problems with a path, the problem and a fix. Every change is saved as a version.</p></div></div>
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Check</h3><p><code>aive frames</code> and <code>aive vision verify</code> render exactly the frames the MP4 will contain. The browser preview hot-reloads when the file changes.</p></div></div>
+    <div class="step"><div class="n" aria-hidden="true"></div><div><h3>Render</h3><p>aive's own compositor builds every frame and pipes it to the encoder (Apple VideoToolbox, NVIDIA, Intel or CPU). It renders in cached segments, so a second render only redoes what changed.</p></div></div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:01:00:00 · QUALITY</div><h2>What quality to expect</h2></div>
+  <div class="facts">
+    <div class="fact"><b>0</b><span>frames off at cuts, checked with frame-numbered test footage</span></div>
+    <div class="fact"><b>~8×</b><span>realtime render, 1080p, Apple GPU encoder (~6× on CPU)</span></div>
+    <div class="fact"><b>~2–6 min</b><span>to transcribe 3 hours of speech on this Mac’s CPU</span></div>
+    <div class="fact"><b>~4k</b><span>image tokens for the full “find, cut, verify” task on a 3-minute video</span></div>
+  </div>
+  <div class="two">
+    <div class="box good"><span class="mark">Strong</span><ul>
+      <li><b>Frame exact.</b> What Claude sees with <code>aive frames</code> is byte for byte what the MP4 contains.</li>
+      <li><b>Long footage.</b> 3-hour sources seek in milliseconds and render in resumable segments.</li>
+      <li><b>Sound follows picture.</b> Audio cuts land on the same frame as the picture, with tiny fades against clicks.</li>
+      <li><b>Safe edits.</b> Every edit is a version; undo is always possible; a render never overwrites your source.</li>
+      <li><b>Private.</b> Everything runs locally, including speech recognition.</li>
+    </ul></div>
+    <div class="box warn"><span class="mark">Limits today</span><ul>
+      <li><b>Transcripts were tested on synthetic speech.</b> 93 % of words landed within ±0.5 s. Real, noisy recordings will be worse.</li>
+      <li><b>Only hard cuts become shots.</b> Fades and dissolves are not detected.</li>
+      <li><b>A 3-hour single-take talk is expensive to describe</b> (about 90k image tokens). This gets fixed in Phase 3.</li>
+      <li><b>The preview plays only the top video clip</b>; music tracks are silent there.</li>
+      <li><b>The Mac GPU encoder dropped 4 frames once</b> (not reproducible in 330 tries). aive now re-encodes that piece, then falls back to the CPU. GPU files are also about 6× larger than CPU files at similar quality.</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:01:20:00 · COMPARED TO OTHER TOOLS</div><h2>How it compares</h2></div>
+  <p>aive is a different kind of tool: you don’t drag clips, Claude does the editing and you review. These are the approaches it sits next to, described broadly.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Approach</th><th>Who edits</th><th>Good at</th><th>Where aive differs</th></tr></thead>
+      <tbody>
+        <tr class="us"><td><b>aive (today)</b></td><td>Claude, you review</td><td>Cutting long recordings by what is said and shown; frame-exact, local</td><td>No visual polish yet (zooms, music, captions come in Phases 3–4)</td></tr>
+        <tr><td>Transcript editors (e.g. Descript)</td><td>You, by editing text</td><td>Podcast and talk editing, mature UI, many features</td><td>aive also looks at the picture and lets an AI make the decisions; runs fully local</td></tr>
+        <tr><td>Classic editors (Premiere Pro, DaVinci Resolve, Final Cut)</td><td>You, on a timeline</td><td>Full creative control, professional finishing</td><td>aive has no editing UI; it aims at “tell it what you want” edits, not hand-crafted finishing</td></tr>
+        <tr><td>Template apps (e.g. CapCut)</td><td>You, with templates</td><td>Fast social clips, effects</td><td>aive has no templates yet; Shorts and captions come in Phase 4</td></tr>
+        <tr><td>Code-based video (e.g. Remotion)</td><td>A developer, in code</td><td>Programmatic, data-driven videos</td><td>aive edits existing footage and needs no code from you; it doesn’t use such a framework</td></tr>
+        <tr><td>ffmpeg scripts</td><td>A developer</td><td>Anything, if you know how</td><td>aive uses ffmpeg only to decode and encode; timeline, compositor, undo and checks are its own</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:01:40:00 · HOW IT WAS BUILT</div><h2>Built by a team of AI agents</h2></div>
+  <p>An orchestrator (Opus) planned each phase into small tasks with a “done when” check. Worker agents (Sonnet 5.5, Sonnet 4.6 for simple work) wrote the code test-first. Separate reviewers checked every task. Critical code, like the compositor and renderer, also got a second opinion from a model of a different family (sol 6.2). Each phase ended with an Opus review that used the tool as Claude would.</p>
+  <div class="facts">
+    <div class="fact"><b>43</b><span>commits since 7 Dec</span></div>
+    <div class="fact"><b>~16.3k</b><span>lines of code (TypeScript)</span></div>
+    <div class="fact"><b>~890</b><span>automated tests, plus two end-to-end runs</span></div>
+    <div class="fact"><b>3</b><span>operating systems in CI, Windows first</span></div>
+  </div>
+  <h3>Bugs the reviews caught before you would have</h3>
+  <ul class="catches">
+    <li><b><code>aive frames</code> and the render could show different frames</b><span>Two reviews found it; the frame reader was redesigned on Opus so both use one code path.</span></li>
+    <li><b>Clips placed next to each other could flash one black frame</b><span>A float rounding edge at half-frame times. Fixed by quantising to milliseconds.</span></li>
+    <li><b>The “remove the phone part” cut left one phone frame</b><span>0.3 ms of rounding in the project file. Only a real run with image checks found it.</span></li>
+    <li><b>The filler list would have deleted the German word “er”</b><span>Filler words are now chosen per language.</span></li>
+    <li><b>GPU transcription wrote a cache outside the project</b><span>You chose CPU by default; GPU is an opt-in setting.</span></li>
+  </ul>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:02:00:00 · NICE TO KNOW</div><h2>Good to know</h2></div>
+  <div class="two">
+    <div class="box"><h3>Your Mac stays clean</h3><ul>
+      <li>Node, ffmpeg, whisper and its models live in <code>.dev/</code> inside the project (about 1 GB).</li>
+      <li><code>scripts/dev-clean.sh</code> removes all of it.</li>
+      <li>Two tiny macOS caches are the only exceptions; they are listed in <code>DEV-FOOTPRINT.md</code>.</li>
+    </ul></div>
+    <div class="box"><h3>Built for Claude</h3><ul>
+      <li>Every command has <code>--json</code> output, so Claude reads exact results.</li>
+      <li>Error messages name the problem and the fix.</li>
+      <li>Times always say which clock they use: the source file or the edit.</li>
+    </ul></div>
+    <div class="box"><h3>Plugins</h3><ul>
+      <li>A thin core plus plugins: <code>cut</code>, <code>silence-filler</code> and <code>vision-transcript</code> so far.</li>
+      <li>Each plugin brings its own Claude skill.</li>
+      <li>Later plugins (zoom, captions, music…) use the same SDK.</li>
+    </ul></div>
+    <div class="box"><h3>Try it</h3>
+<pre class="cmd">scripts/dev-setup.sh
+source scripts/env.sh
+node scripts/make-fixtures.mjs --talk
+aive new demo --dir .dev/tmp
+cd .dev/tmp/demo
+aive import ../../fixtures/talk-3m.mp4
+aive vision show m1</pre>
+    </div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sec-head"><div class="tc">00:02:20:00 · NEXT</div><h2>What comes next</h2></div>
+  <div class="two">
+    <div class="box"><h3>Phase 3: zoom, audio, style</h3><ul>
+      <li>Punch-ins and smooth zoom/pan keyframes</li>
+      <li>B-roll images and clips, a media library</li>
+      <li>Music ducked under speech, loudness to −14 LUFS</li>
+      <li><code>style.md</code> for your look and pacing</li>
+    </ul></div>
+    <div class="box"><h3>Open decisions for you</h3><ul>
+      <li>A license (MIT/Apache vs copyleft; the ffmpeg build matters)</li>
+      <li>The final name (aive is a placeholder)</li>
+      <li>Whether to cut scope to a smaller v1 so it is usable sooner</li>
+    </ul></div>
+  </div>
+</section>
+
+<footer>Numbers are from this Mac (Apple M5 Pro) and the project’s own tests on synthetic footage, as of 1 January 2027. Comparisons describe each kind of tool broadly, not a feature-by-feature test.</footer>
+</div>
+
+</body>
+</html>

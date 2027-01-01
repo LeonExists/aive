@@ -36,6 +36,12 @@ interface Truth {
 /** Lower case letters and digits only, for comparing spoken words with the script. */
 const norm = (w: string): string => w.toLowerCase().replace(/[^a-z0-9']/g, "");
 
+/** Words of a text in a canonical form, so "30%" and "thirty percent", "3-step" and "three-step" compare equal
+ *  (the OS voices and Whisper disagree on how to write numbers). */
+const NUMBER_WORDS: Record<string, string> = { "1": "one", "2": "two", "3": "three", "30": "thirty" };
+const canon = (text: string): string[] =>
+  text.toLowerCase().replace(/%/g, " percent").replace(/-/g, " ").split(/\s+/).map(norm).filter((x) => x !== "").map((x) => NUMBER_WORDS[x] ?? x);
+
 /** Wraps a context so whisper runs are recorded, progress calls collected and `after` can react to a finished whisper run. */
 function spy(ctx: PluginContext, hooks: { onWhisperDone?: (runs: number) => void; stderr?: (line: string, run: number) => string } = {}): { ctx: PluginContext; whisperRuns: string[][]; cwds: (string | undefined)[]; progress: { label: string; fraction: number }[]; logs: string[] } {
   const whisperRuns: string[][] = [];
@@ -111,8 +117,8 @@ describe("talk fixture with whisper tiny.en", { skip: skipReason }, () => {
     assert.equal(first.language, "en");
     assert.equal(first.model, MODEL);
     for (const line of truth.lines) {
-      const script = line.text.split(/\s+/).map(norm).filter((x) => x !== "");
-      const heard = first.words.filter((w) => w.t0 >= line.t0 - 0.5 && w.t0 <= line.t1 + 0.5).map((w) => norm(w.w));
+      const script = canon(line.text);
+      const heard = first.words.filter((w) => w.t0 >= line.t0 - 0.5 && w.t0 <= line.t1 + 0.5).flatMap((w) => canon(w.w));
       let found = 0;
       for (const x of script) {
         const i = heard.indexOf(x);

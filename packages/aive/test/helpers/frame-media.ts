@@ -188,10 +188,11 @@ export function frameNumberRgb(rgba: Buffer, w: number, h: number, y = Math.floo
 /**
  * The selection rule, computed independently from ffprobe's frame times `pts` (absolute seconds):
  * for target source time T, the index of the frame with the greatest `p = pts − startTime ≤ T + tol`,
- * or 0 before the first frame. `tol` = min(half a tick, 0.5 ms) + 1 µs.
+ * or 0 before the first frame. `tol` = 0.5 ms + 1 µs (the precision project times are stored with).
  */
 export function expectedFrame(pts: number[], startTime: number, target: number, tb: number): number {
-  const tol = Math.min(tb / 2, 0.0005) + 1e-6;
+  void tb; // the tolerance no longer depends on the time base
+  const tol = 0.0005 + 1e-6;
   let best = 0;
   for (let n = 0; n < pts.length; n++) if (pts[n]! - startTime <= target + tol) best = n;
   return best;

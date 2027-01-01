@@ -3,7 +3,7 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { planLayer, type LayerPlan } from "../../src/compositor/geometry.ts";
-import { openVideoReader, pairFrames, readFrameAt, readerArgs, showinfoLog, type VideoSource } from "../../src/compositor/reader.ts";
+import { openVideoReader, pairFrames, readFrameAt, readerArgs, selectTolerance, showinfoLog, type VideoSource } from "../../src/compositor/reader.ts";
 import { isAiveError } from "../../src/core/errors.ts";
 import { clipSourceTime } from "../../src/core/timeline.ts";
 import type { MediaInfo } from "../../src/core/types.ts";
@@ -113,7 +113,7 @@ test("25 fps mkv at 30 fps: the frame on screen, with half a millisecond tick of
   assert.equal(await at(0, 1), 0, "0.0333 s is still frame 0");
 });
 
-test("tolerance min(half a tick, 0.5 ms) + 1 µs: 90 kHz NTSC MP4 at its own rate keeps every frame; a coarse 1/25 clock picks nothing early", async () => {
+test("tolerance 0.5 ms + 1 µs: 90 kHz NTSC MP4 at its own rate keeps every frame; a coarse 1/25 clock picks nothing early", async () => {
   for (const [rate, fps] of [["24000/1001", 23.976], ["60000/1001", 59.94]] as const) {
     const fx = await load({ fps: rate, frames: 60, container: "mp4", timescale: 90000 });
     assert.equal(fx.tb, 1 / 90000);
@@ -374,4 +374,14 @@ test("readerArgs: copyts, seek by timestamp from the preceding keyframe, colour 
   assert.ok(args.includes("in_color_matrix=bt709:in_range=auto:out_range=full"), args);
   assert.ok(args.includes("-noaccurate_seek -ss 1.500000 -i x.mp4"), args);
   assert.ok(args.includes("-copyts -seek_timestamp 1"), args);
+});
+
+test("tolerance is the millisecond precision of project times for every clock: 0.3 ms early still picks the frame, 0.6 ms early does not", async () => {
+  assert.equal(selectTolerance(1 / 15360), selectTolerance(0.04));
+  assert.equal(selectTolerance(1 / 90000), 0.0005 + 1e-6);
+  // A 1/15360 clock at 24 fps: frame 1 starts at 1/24 s = 41.667 ms; an in-point written as 41.4 ms (rounded down) must still show it.
+  const fx = await load({ fps: "24", frames: 24, container: "mp4", timescale: 15360 });
+  const at = async (origin: number): Promise<number> => frameNumber(await readFrameAt({ ...fx.src, origin, index: 0, fps: 30, plan: fx.plan }), fx.w, fx.h);
+  assert.equal(await at(0.0414), 1, "0.27 ms before the frame");
+  assert.equal(await at(0.0410), 0, "0.67 ms before the frame: the previous one");
 });

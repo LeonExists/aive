@@ -7,7 +7,7 @@
  * the source frame with the greatest presentation time `p ≤ T(k) + TOL`, where
  * `p = pts − startTime` (seconds, `startTime` = the video stream's first presentation time),
  * `T(k) = clipSourceTime(origin, k, fps)` and TOL = {@link selectTolerance} of the stream's time base
- * (half a tick, at most 0.5 ms, plus 1 µs).
+ * (0.5 ms plus 1 µs: the precision project times are stored with).
  * Before the first frame, the first frame shows.
  *
  * How: ffmpeg decodes every frame from the keyframe at or before T(first) (`-noaccurate_seek`, so
@@ -83,13 +83,14 @@ export interface VideoReader extends AsyncGenerator<Buffer, void, undefined> {
 }
 
 /**
- * Tolerance of the selection rule for a stream time base of `tb` seconds per tick:
- * `min(tb / 2, 0.5 ms) + 1 µs`. Half a tick absorbs timestamps rounded to the clock (90 kHz MP4 at
- * 23.976 fps, 1 ms Matroska ticks); the 0.5 ms cap keeps coarse clocks (e.g. 1/25) from picking
- * the next frame early.
+ * Tolerance of the selection rule: `0.5 ms + 1 µs` for every time base. Project times are rounded to
+ * milliseconds (SPEC: "times in seconds, ms precision"), so an in-point written as 95.033 for the frame at
+ * 95.0333 s lies up to 0.5 ms before it and must still pick that frame, whatever the stream's clock (a 1/15360
+ * proxy, 90 kHz MP4 at 23.976 fps, 1 ms Matroska ticks). It is far below one frame even at 240 fps. The
+ * parameter is kept so callers need not change; it no longer matters.
  */
-export function selectTolerance(tb: number): number {
-  return Math.min(tb / 2, 0.0005) + 1e-6;
+export function selectTolerance(_tb: number): number {
+  return 0.0005 + 1e-6;
 }
 
 /** Shortest decimal for an ffmpeg expression (no exponent notation). */

@@ -133,6 +133,10 @@ export interface AiveSdk {
   frames: {
     renderTimeline: typeof import("../compositor/frames.ts").renderFrames;
     renderSource: typeof import("../compositor/frames.ts").renderSourceFrames;
+    /** Like `renderTimeline` but returns the pictures as RGBA buffers (no PNG files), e.g. for contact sheets: `(dir, project, times, { width?, signal? })`. */
+    renderTimelineImages: typeof import("../compositor/frames.ts").renderFrameImages;
+    /** Like `renderSource` but returns RGBA buffers: `(dir, project, mediaId, times, { width?, signal? })`. */
+    renderSourceImages: typeof import("../compositor/frames.ts").renderSourceFrameImages;
     sampleRange: typeof import("../compositor/frames.ts").sampleRange;
     /** Timestamp-labelled contact sheets (grid of frames) for Claude to look at. */
     contactSheets: typeof import("../compositor/sheet.ts").renderContactSheets;

@@ -24,7 +24,7 @@ import { CORE_VERSION } from "../core/version.ts";
 import { currentVersion, isDirty, saveVersion } from "../core/versions.ts";
 import { decodePng, encodePngAsync } from "../compositor/png.ts";
 import { renderContactSheets } from "../compositor/sheet.ts";
-import { renderFrames, renderSourceFrames, sampleRange } from "../compositor/frames.ts";
+import { renderFrameImages, renderFrames, renderSourceFrameImages, renderSourceFrames, sampleRange } from "../compositor/frames.ts";
 import { fingerprint } from "../engine/fingerprint.ts";
 import { resolveBinaries, runFfmpeg, runFfprobeJson } from "../engine/ffmpeg.ts";
 import { probe } from "../engine/probe.ts";
@@ -99,7 +99,7 @@ export function createSdk(opts: SdkOptions): AiveSdk {
     fs: { writeAtomic: writeFileAtomic },
     process: { run: runProcess },
     tool: resolveTool,
-    frames: { renderTimeline: renderFrames, renderSource: renderSourceFrames, sampleRange, contactSheets: renderContactSheets, encodePng: encodePngAsync, decodePng },
+    frames: { renderTimeline: renderFrames, renderSource: renderSourceFrames, renderTimelineImages: renderFrameImages, renderSourceImages: renderSourceFrameImages, sampleRange, contactSheets: renderContactSheets, encodePng: encodePngAsync, decodePng },
     analysis: { readAnalysis, readLatestAnalysis, writeAnalysis, deleteAnalysis, analysisDir, analysisStatus },
   });
 }

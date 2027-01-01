@@ -11,10 +11,13 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseArgs } from "node:util";
 import type { AivePlugin, AiveSdk, CliCommand, CommandResult, ImportHookMedia, PluginContext } from "../../src/core/plugin-api.ts";
 import type { MediaRef, Project } from "../../src/core/types.ts";
 import { describeShots, indexMedia, loadIndex, readSettings, viewTimeline, type DescribeTarget, type IndexMedia, type IndexResult, type TimelineFilter } from "./indexer.ts";
+import { findMedia as findMediaIn, openProject as openProjectIn, parse as parseIn, usageError as usageErrorIn } from "./common.ts";
+import { runFind, runTimelineView } from "./find.ts";
+import { runVerify, runZoom } from "./look.ts";
+import { transcriptCommand } from "./transcript-cmd.ts";
 import { attachDescriptions, clock, planPasses, sheetRange, shotListText, thousands, type IndexSheet } from "./timeline.ts";
 
 // ---------------------------------------------------------------------------
@@ -47,44 +50,28 @@ const USAGE = [
   "aive vision describe <media> --from-file <descriptions.json>",
   "aive vision status [<media>…]",
   "aive vision show <media>",
+  "aive vision zoom <media> <a-b> [--fps N] [--max-tokens N]",
+  "aive vision verify [<t1,t2,…> | <a-b>@<fps> | --cuts] [--page N] [--max-tokens N]",
+  'aive vision find "<text>" [--media m1] [--limit N]',
+  "aive vision timeline [--range a-b]",
   "aive vision help",
   "",
   "index: shots, thumbnails, transcript (when transcript.enabled), index sheets and timeline.md; cached, --force recomputes. Runs automatically at import. Without a media it indexes all of them.",
   "describe: the vision subagent writes what it sees back, by shot number or by a source time range (it attaches to the shot it overlaps most). --from-file takes a JSON array of { \"shot\": 3, \"text\": \"…\" } or { \"t0\": 65, \"t1\": 95, \"text\": \"…\" } for batch writes.",
   "status: what exists per media (transcript, shots, sheets, described shots).",
   "show: prints timeline.md (per shot: source time range, sheet cells, Picture, Said) and the paths of the index sheets to look at. --range a-b (source time) or --shots 3-4 shows only those shots; the header gives the text's token estimate.",
-  "All times are SOURCE time (the media file's own clock): m:ss.s or seconds. Add --json for machine-readable output.",
+  "zoom: source frames at a higher rate (--fps 1-10, default vision.zoomFps) over a SOURCE time range as contact sheets under the media's analysis folder (zoom/); the rate is lowered to fit --max-tokens (default vision.tokenBudget) and the output says so.",
+  "verify: frames of the EDITED timeline as the render shows them, as contact sheets under .aive/vision/verify/, labelled in TIMELINE time with clip ids. Default --cuts: one row per cut between clips [1 s before, last frame before, first frame after, 1 s after]; paged by the token budget (--page N). Or times `14.7,30` or a range `10-20@2`.",
+  "find: the part of the footage matching the words (all must appear) in shot descriptions (pictures) and the transcript (speech), ranked; each candidate has its SOURCE range, where it is in the edit (TIMELINE ranges) and the `aive cut delete` that removes it.",
+  "timeline: the edited project as text, in TIMELINE time: per clip its range, media and source range, the descriptions and the words inside it. Read this to describe the video after edits. --range a-b limits it (timeline time).",
+  "Two time spaces: SOURCE time is the media file's own clock (index, describe, zoom, show); TIMELINE time is the edited result (verify, timeline, cut). Outputs say which.",
+  "Times are m:ss.s or seconds. Add --json for machine-readable output.",
 ].join("\n");
 
-const usageError = (a: AiveSdk, message: string): Error => a.error("USAGE", message, `Usage:\n${USAGE}`);
-
-/** Parses arguments, turning parseArgs failures into usage errors. */
-function parse<T extends Record<string, { type: "string" | "boolean" }>>(a: AiveSdk, args: string[], options: T): { values: Record<keyof T, string | boolean | undefined>; positionals: string[] } {
-  try {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options });
-    return { values: values as unknown as Record<keyof T, string | boolean | undefined>, positionals };
-  } catch (err) {
-    if (err instanceof TypeError && String((err as { code?: unknown }).code ?? "").startsWith("ERR_PARSE_ARGS")) throw usageError(a, err.message);
-    throw err;
-  }
-}
-
-/** The open project: its folder and document. */
-async function openProject(ctx: PluginContext): Promise<{ dir: string; project: Project }> {
-  const dir = ctx.projectDir;
-  if (dir === undefined) throw ctx.aive.error("PROJECT_NOT_FOUND", "No project is open.", "Run the command from inside a project folder, or create one with `aive new <name>`.");
-  return { dir, project: await ctx.aive.project.read(dir) };
-}
-
-/** Media id for a command argument: an id (`m1`) or the file name / path of an imported file. */
-function findMedia(a: AiveSdk, project: Project, arg: string): string {
-  if (Object.hasOwn(project.media, arg)) return arg;
-  const byPath = Object.entries(project.media).filter(([, ref]) => ref.path === arg || path.basename(ref.path) === arg || path.resolve(ref.path) === path.resolve(arg));
-  if (byPath.length === 1) return byPath[0]![0];
-  const ids = Object.keys(project.media);
-  const guess = a.suggest.closest(arg, [...ids, ...Object.values(project.media).map((r) => path.basename(r.path))]);
-  throw a.error("MEDIA_NOT_FOUND", `No media "${arg}" in this project${byPath.length > 1 ? " (that file name is ambiguous, use the id)" : ""}.${guess === undefined ? "" : ` Did you mean \`${guess}\`?`}`, ids.length === 0 ? "Import a file first with `aive import <file>`." : `Media ids: ${ids.join(", ")}.`, { media: arg });
-}
+const usageError = (a: AiveSdk, message: string): Error => usageErrorIn(a, message, USAGE);
+const parse = <T extends Record<string, { type: "string" | "boolean" }>>(a: AiveSdk, args: string[], options: T): ReturnType<typeof parseIn<T>> => parseIn(a, args, options, USAGE);
+const openProject = openProjectIn;
+const findMedia = findMediaIn;
 
 /** What a hook would receive for a media of the project: decode path and proxy (when there is one). */
 function mediaOf(a: AiveSdk, dir: string, id: string, ref: MediaRef): IndexMedia {
@@ -320,6 +307,10 @@ const SUBS: Record<string, (args: string[], ctx: PluginContext) => Promise<Comma
   describe: runDescribe,
   status: runStatus,
   show: runShow,
+  zoom: (args, ctx) => runZoom(args, ctx, USAGE),
+  verify: (args, ctx) => runVerify(args, ctx, USAGE),
+  find: (args, ctx) => runFind(args, ctx, USAGE),
+  timeline: (args, ctx) => runTimelineView(args, ctx, USAGE),
 };
 
 /** The `aive vision` command. */
@@ -339,5 +330,5 @@ export const visionCommand: CliCommand = {
   },
 };
 
-const plugin: AivePlugin = { cli: [visionCommand], import: importHook };
+const plugin: AivePlugin = { cli: [visionCommand, transcriptCommand], import: importHook };
 export default plugin;

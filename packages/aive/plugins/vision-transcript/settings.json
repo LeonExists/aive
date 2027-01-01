@@ -6,6 +6,6 @@
     "min": 0,
     "max": 64,
     "integer": true,
-    "explain": "CPU threads for transcription and the picture scan (0 = automatic); lower it to keep a laptop cool while indexing"
+    "explain": "CPU threads for transcription and the picture scan (0 = automatic); lower it to keep a laptop cool while indexing (not zoom/verify decoding)"
   }
 ]

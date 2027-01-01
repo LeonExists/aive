@@ -40,6 +40,8 @@ export NODE_REPL_HISTORY=""
 export AIVE_HOME="$_aive_dev/aive-home"
 export AIVE_FFMPEG="$_aive_dev/bin/ffmpeg"
 export AIVE_FFPROBE="$_aive_dev/bin/ffprobe"
+export AIVE_WHISPER_CLI="$_aive_dev/bin/whisper-cli"
+export AIVE_WHISPER_CLI_METAL="$_aive_dev/bin/whisper-cli-metal"
 
 if [ ! -x "$_aive_dev/node/bin/node" ]; then
   echo "aive env: .dev/node is missing - run scripts/dev-setup.sh" >&2

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the project-local toolchain into ./.dev (Node, ffmpeg, ffprobe, npm deps).
+# Installs the project-local toolchain into ./.dev (Node, ffmpeg, ffprobe, whisper-cli, whisper models, npm deps).
 # Idempotent. Installs nothing outside the project folder. See DEV-FOOTPRINT.md.
 set -euo pipefail
 
@@ -70,8 +70,11 @@ fi
 # shellcheck source=env.sh
 source "$ROOT/scripts/env.sh"
 
-# --- ffmpeg / ffprobe --------------------------------------------------------------------------
+# --- ffmpeg / ffprobe / whisper-cli (macOS arm64 builds whisper.cpp from source with a local CMake) ----
 node "$ROOT/scripts/fetch-binaries.mjs"
+
+# --- whisper models (tiny.en, base) into $AIVE_HOME/models/whisper ----------------------------------
+node "$ROOT/scripts/fetch-models.mjs"
 
 # --- npm dependencies --------------------------------------------------------------------------
 if [ -f package-lock.json ]; then
@@ -88,6 +91,9 @@ Dev toolchain ready (everything lives in $DEV):
   node $(node --version)      $DEV/node/bin/node
   npm  $(npm --version)         $DEV/node/bin/npm
   ffmpeg / ffprobe            $DEV/bin/
+  whisper-cli (CPU)           $DEV/bin/whisper-cli   (Metal GPU build: AIVE_WHISPER_METAL=1 or --with-metal)
+  whisper models              $DEV/aive-home/models/whisper
+  cmake + whisper.cpp build   $DEV/tools, $DEV/build (macOS only)
   npm cache                   $DEV/cache/npm
   downloads cache             $DOWNLOADS
   temp dir                    $DEV/tmp

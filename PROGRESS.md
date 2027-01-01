@@ -37,6 +37,14 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 | Task | Worker model | Reviewer model | Result |
 |---|---|---|---|
+| Contracts (SDK, analysis types/store, tools, sheets) | orchestrator (Opus 5.5) | — | written |
+| P2-T0 Plugin SDK, import hook, analysis store | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + SDK gaps fixed (process runner, line/binary stdout, source→timeline, deleteRanges, 2nd Ctrl+C), committed |
+| P2-T1 Whisper toolchain | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + fixes; Metal found to write an OS cache → user chose CPU default; rebuilding CPU/Metal variants + benchmark |
+| P2-T3 Contact sheets + bitmap font | Sonnet 4.6 (worker-sonnet46) | Sonnet 5.5 (reviewer-sonnet55) + orchestrator looked at a real sheet | FAIL (zoom labels truncated, unbounded size) → fixed, committed |
+| P2-T8 Talk fixture | Sonnet 4.6 (worker-sonnet46) | orchestrator (looked at the frames) | phone scene redrawn, weak cut fixed, committed |
+| P2-T2 Transcription | Sonnet 5.5 (worker-sonnet55) | | in progress |
+| P2-T4 Scene detection + frame scan | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | in review |
+| P2-T6 silence-filler plugin | Sonnet 5.5 (worker-sonnet55) | | in progress |
 
 ## How subagents get their model
 
@@ -73,7 +81,10 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Phase 2 decisions
 
+- **Thermal budget (user request, 2027-01-01):** run one worker at a time; workers run only their own tests, cap ffmpeg/whisper threads, no benchmarks or 3-hour runs unless needed for a done-when.
+
 - **Whisper runtime: whisper.cpp.** Built from a pinned source tarball with a project-local CMake on macOS (Metal); pinned prebuilt binaries on Windows/Linux. Models in `<AIVE_HOME>/models/whisper/`.
+- **Whisper on CPU by default (user decision, 2027-01-01):** Metal makes macOS write a shader cache into its per-user system cache folder, which can't be redirected into the project. So `whisper-cli` is built CPU-only (Metal off, CPU flags tuned to the machine it's built on), and a Metal build (`whisper-cli-metal`) is opt-in: `AIVE_WHISPER_METAL=1` at dev setup plus the setting `transcript.gpu` (default false). CPU and GPU give identical transcripts; GPU is only faster. The pre-existing shared cache folder (created 30 Nov / 17 Dec by other Metal apps) was left alone. Benchmark on the 3-min talk fixture (M5 Pro): base 65× realtime CPU (old flags) → 80× CPU tuned for the machine (Accelerate + i8mm/bf16) → 294× Metal; tiny.en 114× CPU; small 30× CPU; word error rate 0–0.8 % for all (clean TTS speech, so it can't separate models). Default stays `base` on CPU (~2¼ min for a 3-hour source). Re-check `small` on real recordings. The CPU build keeps Apple's Accelerate (BLAS): it loads Metal frameworks at startup, but a before/after listing showed the Metal cache untouched and vmmap showed no GPU memory; without Accelerate CPU speed halves (base 80× → ~39×). KleidiAI was 4–8× slower on this Mac, so it's off. More threads help (whisper defaults to 4) — transcription passes `-t` explicitly.
 - **Vision and transcript are the `vision-transcript` plugin; silence cutting is `silence-filler`** (SPEC §2 plugin list). Core only gets reusable pieces (analysis store, contact sheets, tool lookup, edit ops) and a plugin SDK (`ctx.aive`).
 
 ## Notes for Phase 2+ (from the Phase 1 review, most expensive first)

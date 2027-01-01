@@ -6,7 +6,7 @@ import { AiveError } from "../../src/core/errors.ts";
 import { resolveTool, toolVersion, whisperModelPath } from "../../src/engine/tools.ts";
 import { makeTempDir } from "../helpers/media.ts";
 
-const ENV_KEYS = ["AIVE_WHISPER_CLI", "AIVE_SOME_TOOL", "AIVE_HOME"] as const;
+const ENV_KEYS = ["AIVE_WHISPER_CLI", "AIVE_WHISPER_CLI_METAL", "AIVE_SOME_TOOL", "AIVE_HOME"] as const;
 const saved: Record<string, string | undefined> = {};
 beforeEach(() => ENV_KEYS.forEach((k) => (saved[k] = process.env[k])));
 afterEach(() =>
@@ -42,6 +42,24 @@ test("resolveTool: env var name is upper-cased with dashes turned into underscor
   assert.equal(resolveTool("some-tool"), "/x/some-tool");
   process.env["AIVE_SOME_TOOL"] = "";
   assert.equal(resolveTool("some-tool"), exe("some-tool"));
+});
+
+test("resolveTool: whisper-cli-metal is a separate tool with its own env var", async () => {
+  const home = await makeTempDir("aive-tools-metal-");
+  try {
+    process.env["AIVE_HOME"] = home;
+    delete process.env["AIVE_WHISPER_CLI_METAL"];
+    process.env["AIVE_WHISPER_CLI"] = "/x/whisper-cli";
+    assert.equal(resolveTool("whisper-cli-metal"), exe("whisper-cli-metal"));
+    await mkdir(join(home, "bin"));
+    await writeFile(join(home, "bin", exe("whisper-cli-metal")), "");
+    assert.equal(resolveTool("whisper-cli-metal"), join(home, "bin", exe("whisper-cli-metal")));
+    process.env["AIVE_WHISPER_CLI_METAL"] = "/x/whisper-cli-metal";
+    assert.equal(resolveTool("whisper-cli-metal"), "/x/whisper-cli-metal");
+    assert.equal(resolveTool("whisper-cli"), "/x/whisper-cli");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("whisperModelPath: <aiveHome>/models/whisper/ggml-<model>.bin", () => {

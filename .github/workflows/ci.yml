@@ -22,14 +22,25 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
-      # Cache pinned ffmpeg/ffprobe binaries; key on PLATFORMS table so a bump triggers re-fetch.
+      # Cache pinned ffmpeg/ffprobe/whisper-cli binaries; the key hashes the scripts that hold the pins,
+      # so a bump triggers a re-fetch. On macOS the whisper-cli binary is built from source (a few
+      # minutes, plus a ~90 MB CMake download) -- this cache is what keeps that off the hot path.
       - uses: actions/cache@v4
         with:
           path: .dev/bin
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs') }}
+          key: binaries-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs', 'scripts/fetch-whisper.mjs', 'scripts/fetch-util.mjs') }}
 
       - name: Fetch binaries
         run: node scripts/fetch-binaries.mjs
+
+      # Cache the whisper model used by the tests (tiny.en, ~78 MB; the script pins commit + sha256).
+      - uses: actions/cache@v4
+        with:
+          path: .dev/aive-home/models
+          key: whisper-models-${{ hashFiles('scripts/fetch-models.mjs') }}
+
+      - name: Fetch whisper model
+        run: node scripts/fetch-models.mjs --models tiny.en
 
       # Set AIVE_* env vars and point temp dirs into the workspace for all later steps.
       - name: Set environment
@@ -45,9 +56,11 @@ jobs:
             if [[ "$RUNNER_OS" == "Windows" ]]; then
               echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg.exe"
               echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe.exe"
+              echo "AIVE_WHISPER_CLI=$GITHUB_WORKSPACE/.dev/bin/whisper-cli.exe"
             else
               echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg"
               echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe"
+              echo "AIVE_WHISPER_CLI=$GITHUB_WORKSPACE/.dev/bin/whisper-cli"
             fi
           } >> "$GITHUB_ENV"
 
@@ -72,14 +85,25 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
-      # Cache pinned ffmpeg/ffprobe binaries; key on PLATFORMS table so a bump triggers re-fetch.
+      # Cache pinned ffmpeg/ffprobe/whisper-cli binaries; the key hashes the scripts that hold the pins,
+      # so a bump triggers a re-fetch. On macOS the whisper-cli binary is built from source (a few
+      # minutes, plus a ~90 MB CMake download) -- this cache is what keeps that off the hot path.
       - uses: actions/cache@v4
         with:
           path: .dev/bin
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs') }}
+          key: binaries-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaries.mjs', 'scripts/fetch-whisper.mjs', 'scripts/fetch-util.mjs') }}
 
       - name: Fetch binaries
         run: node scripts/fetch-binaries.mjs
+
+      # Cache the whisper model used by the tests (tiny.en, ~78 MB; the script pins commit + sha256).
+      - uses: actions/cache@v4
+        with:
+          path: .dev/aive-home/models
+          key: whisper-models-${{ hashFiles('scripts/fetch-models.mjs') }}
+
+      - name: Fetch whisper model
+        run: node scripts/fetch-models.mjs --models tiny.en
 
       # Set AIVE_* env vars and point temp dirs into the workspace for all later steps.
       - name: Set environment
@@ -94,6 +118,7 @@ jobs:
             echo "TMP=$GITHUB_WORKSPACE/.dev/tmp"
             echo "AIVE_FFMPEG=$GITHUB_WORKSPACE/.dev/bin/ffmpeg.exe"
             echo "AIVE_FFPROBE=$GITHUB_WORKSPACE/.dev/bin/ffprobe.exe"
+            echo "AIVE_WHISPER_CLI=$GITHUB_WORKSPACE/.dev/bin/whisper-cli.exe"
           } >> "$GITHUB_ENV"
 
       - name: Install dependencies

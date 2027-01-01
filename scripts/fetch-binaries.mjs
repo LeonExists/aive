@@ -1,18 +1,11 @@
-// Fetches pinned ffmpeg + ffprobe into ./.dev/bin (plain ESM, no dependencies).
+// Fetches pinned ffmpeg + ffprobe + whisper-cli into ./.dev/bin (plain ESM, no dependencies).
 // Run with the project-local Node:  node scripts/fetch-binaries.mjs
 // Add a platform by adding an entry to PLATFORMS (Windows/Linux: task T13).
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { installWhisper } from "./fetch-whisper.mjs";
+import { BIN_DIR, DOWNLOADS, ensureDownload, exeName, exists, extract, findFile, run } from "./fetch-util.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BIN_DIR = join(ROOT, ".dev", "bin");
-const DOWNLOADS = join(ROOT, ".dev", "cache", "downloads");
 const STAMP = join(BIN_DIR, ".installed.json");
 
 /**
@@ -91,74 +84,6 @@ if (!entry) {
   console.error(`[ffmpeg] no pinned ffmpeg build for ${key} yet; add one to PLATFORMS in scripts/fetch-binaries.mjs`);
   process.exit(1);
 }
-const exeName = (name) => (process.platform === "win32" ? `${name}.exe` : name);
-
-/** Runs a program with an args array (no shell); resolves with exit code and captured output. */
-function run(cmd, args) {
-  return new Promise((res) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", (e) => res({ code: -1, stdout, stderr: stderr + String(e) }));
-    child.on("close", (code) => res({ code: code ?? -1, stdout, stderr }));
-  });
-}
-
-async function exists(p) {
-  try {
-    await stat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function sha256Of(file) {
-  const hash = createHash("sha256");
-  await pipeline(createReadStream(file), hash);
-  return hash.digest("hex");
-}
-
-const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
-
-/** One download attempt with an overall timeout; returns the sha256 of the saved file. */
-async function downloadOnce(url, dest) {
-  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const res = await fetch(url, { redirect: "follow", signal });
-  if (!res.ok || !res.body) throw new Error(`download failed: ${url} -> HTTP ${res.status}`);
-  const part = `${dest}.part`;
-  try {
-    await pipeline(Readable.fromWeb(res.body), createWriteStream(part), { signal });
-    await rename(part, dest);
-  } finally {
-    await rm(part, { force: true });
-  }
-  return sha256Of(dest);
-}
-
-/** Downloads `url` to `dest` (via a .part file), retrying once, and returns its sha256. */
-async function download(url, dest) {
-  try {
-    return await downloadOnce(url, dest);
-  } catch (e) {
-    console.warn(`[ffmpeg] download failed (${e instanceof Error ? e.message : e}), retrying once`);
-    return downloadOnce(url, dest);
-  }
-}
-
-/** Finds a file called `name` anywhere under `dir`. */
-async function findFile(dir, name) {
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) {
-      const hit = await findFile(p, name);
-      if (hit) return hit;
-    } else if (e.name === name) return p;
-  }
-  return null;
-}
 
 async function alreadyInstalled() {
   try {
@@ -179,22 +104,9 @@ async function install() {
   await mkdir(DOWNLOADS, { recursive: true });
   for (const f of entry.files) {
     const archive = join(DOWNLOADS, f.archive);
-    let actual = (await exists(archive)) ? await sha256Of(archive) : null;
-    if (actual !== f.sha256) {
-      console.log(`[ffmpeg] downloading ${f.url}`);
-      actual = await download(f.url, archive);
-    }
-    if (actual !== f.sha256) {
-      await rm(archive, { force: true });
-      throw new Error(`sha256 mismatch for ${f.url}: expected ${f.sha256}, got ${actual}`);
-    }
-    console.log(`[ffmpeg] sha256 ok: ${f.exe} (${actual})`);
-
+    await ensureDownload({ url: f.url, dest: archive, sha256: f.sha256, label: "ffmpeg" });
     const extractDir = join(DOWNLOADS, `extract-${f.exe}`);
-    await rm(extractDir, { recursive: true, force: true });
-    await mkdir(extractDir, { recursive: true });
-    const tar = await run("tar", ["-xf", archive, "-C", extractDir]);
-    if (tar.code !== 0) throw new Error(`tar failed for ${f.archive}: ${tar.stderr}`);
+    await extract(archive, extractDir);
     const found = await findFile(extractDir, exeName(f.exe));
     if (!found) throw new Error(`${exeName(f.exe)} not found inside ${f.archive}`);
     const target = join(BIN_DIR, exeName(f.exe));
@@ -248,3 +160,6 @@ for (const name of ["h264_videotoolbox", "libx264"]) {
   if (has) console.log(`[ffmpeg] encoder ${name}: present`);
   else console.warn(`[ffmpeg] WARNING: encoder ${name} not found${name === "h264_videotoolbox" ? " (hardware encode unavailable)" : ""}`);
 }
+
+// whisper.cpp (speech-to-text) lives in its own module; it skips itself when already installed.
+await installWhisper();

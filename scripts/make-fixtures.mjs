@@ -27,13 +27,17 @@ import { spawn } from "node:child_process";
 import { mkdir, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeTalkFixture } from "./fixtures/talk.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES_DIR = join(ROOT, ".dev", "fixtures");
+const TMP_DIR = join(ROOT, ".dev", "tmp");
 
 const FFMPEG = process.env.AIVE_FFMPEG ?? "ffmpeg";
 const FFPROBE = process.env.AIVE_FFPROBE ?? "ffprobe";
 const FORCE = process.argv.includes("--force");
+/** When --talk is passed, generate only the talk fixture and skip the others. */
+const TALK_ONLY = process.argv.includes("--talk");
 
 /** Bumped when the fixture content changes; stored in the MP4 comment tag so old files regenerate. */
 const FIXTURE_VERSION = "aive-fixture-v2-frame-id-strip";
@@ -221,19 +225,31 @@ async function makeFixture(label, outPath, durationSecs) {
 // ---- main ----
 
 await mkdir(FIXTURES_DIR, { recursive: true });
+await mkdir(TMP_DIR, { recursive: true });
 
-// Short fixture first (fast, sanity check that ffmpeg works)
-await makeFixture(
-  "short-20s",
-  join(FIXTURES_DIR, "short-20s.mp4"),
-  20,
-);
+if (!TALK_ONLY) {
+  // Short fixture first (fast, sanity check that ffmpeg works)
+  await makeFixture(
+    "short-20s",
+    join(FIXTURES_DIR, "short-20s.mp4"),
+    20,
+  );
 
-// Long fixture
-await makeFixture(
-  "long-3h",
-  join(FIXTURES_DIR, "long-3h.mp4"),
-  3 * 3600,
-);
+  // Long fixture
+  await makeFixture(
+    "long-3h",
+    join(FIXTURES_DIR, "long-3h.mp4"),
+    3 * 3600,
+  );
+}
+
+// Talk fixture: ~3-minute video with known speech, scenes, silences and filler words
+await makeTalkFixture({
+  fixturesDir: FIXTURES_DIR,
+  tmpDir: TMP_DIR,
+  ffmpeg: FFMPEG,
+  ffprobe: FFPROBE,
+  force: FORCE,
+});
 
 console.log("[fixtures] all done.");

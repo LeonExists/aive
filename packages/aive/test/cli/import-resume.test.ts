@@ -57,7 +57,8 @@ test("import: progress goes to stderr as plain lines, stdout stays one JSON docu
 });
 
 test("import: SIGTERM mid-proxy stops ffmpeg, leaves no .part file and an entry that a re-run completes", { skip: process.platform === "win32" }, async () => {
-  const video = await makeTestVideo({ seconds: 8, width: 1920, height: 1080 });
+  // Long enough that the proxy encode is still running when we look (fast CI runners finish 8 s in well under a second).
+  const video = await makeTestVideo({ seconds: 20, width: 1920, height: 1080 });
   const dir = join(sb.work, "resume");
   assert.equal((await runCli(sb, ["new", "resume"])).code, 0);
 
@@ -73,7 +74,13 @@ test("import: SIGTERM mid-proxy stops ffmpeg, leaves no .part file and an entry 
   });
   const closed = new Promise<number | null>((resolve) => child.on("close", (code) => resolve(code)));
   await started;
-  assert.match(await processList(), new RegExp(`ffmpeg.*${dir.replaceAll("\\", "\\\\").replace(/[.*+?^${}()|[\]]/g, "\\$&")}`), "ffmpeg is running the proxy");
+  const running = new RegExp(`ffmpeg.*${dir.replaceAll("\\", "\\\\").replace(/[.*+?^${}()|[\]]/g, "\\$&")}`);
+  let list = await processList();
+  for (let i = 0; i < 20 && !running.test(list); i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    list = await processList();
+  }
+  assert.match(list, running, "ffmpeg is running the proxy");
   child.kill("SIGTERM");
   assert.equal(await closed, 1);
   assert.equal((JSON.parse(out) as { error: { code: string } }).error.code, "FFMPEG_ABORTED");

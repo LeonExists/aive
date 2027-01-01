@@ -1,0 +1,9 @@
+{
+  "name": "silence-filler",
+  "version": "1.0.0",
+  "core": "^1.0.0",
+  "description": "Detect and cut silences and filler words (um, uh, …) in talking footage.",
+  "settings": "settings.json",
+  "skills": ["skills/silence-filler"],
+  "hooks": ["cli", "import"]
+}

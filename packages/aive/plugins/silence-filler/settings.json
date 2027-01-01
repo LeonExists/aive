@@ -1,0 +1,40 @@
+[
+  {
+    "key": "minSilence",
+    "type": "number",
+    "default": 0.7,
+    "min": 0.2,
+    "max": 10,
+    "explain": "Pauses shorter than this (seconds) are kept"
+  },
+  {
+    "key": "noiseDb",
+    "type": "number",
+    "default": -35,
+    "min": -80,
+    "max": -10,
+    "explain": "Audio quieter than this (dB) counts as silence"
+  },
+  {
+    "key": "pad",
+    "type": "number",
+    "default": 0.15,
+    "min": 0,
+    "max": 1,
+    "explain": "How much of each pause (seconds) to keep on both sides so cuts don't feel rushed"
+  },
+  {
+    "key": "fillers",
+    "type": "string[]",
+    "default": [],
+    "explain": "Words removed by --fillers. Empty = the built-in list for the transcript's language (English: um, uh, uhm, erm, hmm; German: äh, ähm, öhm, hm); set your own to override it"
+  },
+  {
+    "key": "fillerPad",
+    "type": "number",
+    "default": 0.05,
+    "min": 0,
+    "max": 0.5,
+    "explain": "Extra time (seconds) removed on both sides of a filler word so no trace of it is left"
+  }
+]

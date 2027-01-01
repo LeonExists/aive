@@ -65,7 +65,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 - **Core version** for plugin compatibility is `CORE_VERSION = "1.0.0"`, separate from the npm package version (0.1.0).
 - **Validator** treats a missing `out` with unknown media duration as a warning (run `aive import`), gaps on video tracks as warnings, overlaps as errors.
 - **Settings files** are nested JSON; invalid values in a file fail loudly naming file and key; `aive settings set/unset` still work to repair them.
-- **CI** (GitHub Actions) is where Windows is tested, since the dev machine is a Mac. Linux CI uses a BtbN autobuild tag; those assets may be pruned upstream eventually — re-pin if the download 404s.
+- **CI** (GitHub Actions) is where Windows is tested, since the dev machine is a Mac. Linux has no durable ffmpeg 9.x host: BtbN autobuild tags are pruned after a few weeks, so `fetch-binaries.mjs` lists pinned candidates in order (a recent BtbN 9.1 build, then johnvansickle.com 7.0.2 as the long-lived fallback); refresh the first one now and then. Phase 5's installer will need a durable Linux source.
 - **One frame rule:** `frameAt(t, fps)` in timeline.ts (floor) decides which frame a timestamp means for `aive frames`, the preview cursor and the renderer. Clip edges snap to the nearest frame.
 - **Preview v1** plays only the topmost video clip with its own audio; audio-only tracks are silent in the preview (music arrives in Phase 3). Plain ES modules, no build, no framework.
 - **The project file is trusted input:** media paths may be absolute or `../`; the preview only serves files the project references, and Host/Origin guards block cross-site reads.

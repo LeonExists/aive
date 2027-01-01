@@ -59,33 +59,50 @@ const PLATFORMS = {
   //   GPL static build (n9.1-12-g79619c55e3); includes libx264 (GPL guarantees it).
   //   Both ffmpeg and ffprobe live in ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1/bin/ inside the tar.xz.
   //   tar -xf works on Linux runners (libarchive handles .tar.xz natively).
-  "linux-x64": {
-    version: "9.1",
-    files: [
-      {
-        exe: "ffmpeg",
-        archive: "ffmpeg-n9.1-linux-x64.tar.xz",
-        url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz",
-        sha256: "1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11",
-      },
-      {
-        exe: "ffprobe",
-        archive: "ffmpeg-n9.1-linux-x64.tar.xz",
-        url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-07-13-42/ffmpeg-n9.1-12-g79619c55e3-linux64-gpl-9.1.tar.xz",
-        sha256: "1457804afa34a9fd0b68b1736ca6c76d0c36cb91748e3128e53d32adb2ed4a11",
-      },
-    ],
-  },
+  // Linux has no durable ffmpeg 9.x release host: BtbN autobuild tags are pruned after a few weeks.
+  // So several pinned candidates are tried in order; a pruned URL (404) falls through to the next.
+  // Refresh the first one now and then (gh api repos/BtbN/FFmpeg-Builds/releases; verify the hash
+  // against that release's checksums.sha256). johnvansickle.com 7.0.2 is the long-lived fallback.
+  "linux-x64": [
+    btbnLinux("autobuild-2027-01-01-12-40", "ffmpeg-n9.1-71-g6642cd76fc-linux64-gpl-9.1.tar.xz", "a5f3c9e656a67604a86d818a5969d95eba7da92312153ad24996a2d3a5460755"),
+    {
+      version: "7.0.2",
+      files: ["ffmpeg", "ffprobe"].map((exe) => ({
+        exe,
+        archive: "ffmpeg-7.0.2-amd64-static.tar.xz",
+        url: "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz",
+        fallbackUrl: "https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-7.0.2-amd64-static.tar.xz",
+        sha256: "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67",
+      })),
+    },
+  ],
 };
 
+/** A BtbN autobuild candidate (ffmpeg and ffprobe come from the same archive). */
+function btbnLinux(tag, asset, sha256) {
+  const url = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${tag}/${asset}`;
+  return { version: "9.1", files: ["ffmpeg", "ffprobe"].map((exe) => ({ exe, archive: asset, url, sha256 })) };
+}
+
 const key = `${process.platform}-${process.arch}`;
-const entry = PLATFORMS[key];
+const candidates = [PLATFORMS[key]].flat().filter(Boolean);
+let entry = candidates[0];
 if (!entry) {
   console.error(`[ffmpeg] no pinned ffmpeg build for ${key} yet; add one to PLATFORMS in scripts/fetch-binaries.mjs`);
   process.exit(1);
 }
 
 async function alreadyInstalled() {
+  for (const c of candidates) {
+    if (await installedAs(c)) {
+      entry = c;
+      return true;
+    }
+  }
+  return false;
+}
+
+async function installedAs(entry) {
   try {
     const stamp = JSON.parse(await readFile(STAMP, "utf8"));
     if (stamp.platform !== key || stamp.version !== entry.version) return false;
@@ -99,12 +116,33 @@ async function alreadyInstalled() {
   }
 }
 
+/** Install the first candidate whose download still exists (older pins get pruned upstream). */
 async function install() {
+  let lastErr;
+  for (const c of candidates) {
+    try {
+      await installEntry(c);
+      entry = c;
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (candidates.length > 1) console.warn(`[ffmpeg] ${c.version} candidate failed (${err.message}); trying the next pinned build`);
+    }
+  }
+  throw lastErr;
+}
+
+async function installEntry(entry) {
   await mkdir(BIN_DIR, { recursive: true });
   await mkdir(DOWNLOADS, { recursive: true });
   for (const f of entry.files) {
     const archive = join(DOWNLOADS, f.archive);
-    await ensureDownload({ url: f.url, dest: archive, sha256: f.sha256, label: "ffmpeg" });
+    try {
+      await ensureDownload({ url: f.url, dest: archive, sha256: f.sha256, label: "ffmpeg" });
+    } catch (err) {
+      if (!f.fallbackUrl) throw err;
+      await ensureDownload({ url: f.fallbackUrl, dest: archive, sha256: f.sha256, label: "ffmpeg" });
+    }
     const extractDir = join(DOWNLOADS, `extract-${f.exe}`);
     await extract(archive, extractDir);
     const found = await findFile(extractDir, exeName(f.exe));

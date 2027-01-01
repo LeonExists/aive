@@ -10,8 +10,8 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdir, writeFile, stat, rm, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { copyFile, mkdir, writeFile, stat, rm, readFile } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
 import { platform } from "node:os";
 
 /** Version tag stored in MP4 comment; bump to force regeneration. */
@@ -133,9 +133,9 @@ const SCRIPT = [
 // ── helpers ────────────────────────────────────────────────────────────────
 
 /** Runs cmd with args; resolves { code, stdout, stderr }. */
-function run(cmd, args, onStderr) {
+function run(cmd, args, onStderr, cwd) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...(cwd ? { cwd } : {}) });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -539,7 +539,9 @@ async function makeSceneClip(scene, audioPcmWav, outPath, durationSecs, font, ff
     "-t", String(durationSecs),
     outPath,
   ];
-  const r = await run(ffmpeg, args);
+  // Run inside the build dir: the font is copied there and referenced by a bare
+  // file name, so no drive letter or backslash ever appears in the filter string.
+  const r = await run(ffmpeg, args, undefined, dirname(outPath));
   if (r.code !== 0)
     throw new Error(`makeSceneClip(${scene.visual}) failed: ${r.stderr.slice(-600)}`);
 }
@@ -583,7 +585,14 @@ export async function makeTalkFixture(opts) {
   await mkdir(tmpDir, { recursive: true });
   await mkdir(fixturesDir, { recursive: true });
 
-  const font = await findFont();
+  const systemFont = await findFont();
+  // Copy the font next to the clips (see makeSceneClip: ffmpeg runs in tmpDir).
+  let font = null;
+  if (systemFont) {
+    await mkdir(tmpDir, { recursive: true });
+    font = `font${extname(systemFont)}`;
+    await copyFile(systemFont, join(tmpDir, font));
+  }
   if (!font) console.warn("[fixtures] talk-3m: no system font found; drawtext labels may be missing.");
 
   console.log(`[fixtures] talk-3m: generating speech (${SCRIPT.length} scenes)…`);

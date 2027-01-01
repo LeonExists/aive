@@ -73,7 +73,9 @@ beforeEach(async () => {
   await writeProject(dir, p);
   await saveVersion(dir, { message: "Add the talk", source: "auto" });
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  if (root !== undefined) fs.rmSync(root, { recursive: true, force: true });
+});
 
 /** A transcript with "Um," and "uh." at the fixture's filler positions (no Whisper needed). */
 async function writeTranscript(): Promise<void> {

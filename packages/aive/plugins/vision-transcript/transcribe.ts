@@ -29,7 +29,7 @@ export const PLUGIN_VERSION = "1.0.0";
 /** Bumped when chunk results would differ for the same input: old scratch chunks are then ignored. */
 const CHUNK_FORMAT = "c2";
 /** Algorithm version in the cache key: bumped whenever transcripts would differ for the same input. */
-export const ALGORITHM = 3;
+export const ALGORITHM = 4;
 /** Language detection: how many windows may try, and the confidence needed. */
 const MAX_DETECT_TRIES = 3;
 const DETECT_MIN_P = 0.5;
@@ -472,7 +472,12 @@ export async function transcribe(ctx: PluginContext, media: TranscribeMedia, opt
   const { aive } = ctx;
   const info = media.ref.info;
   if (info === undefined) throw aive.error("MEDIA_NOT_IMPORTED", `Media ${media.id} has no probe information.`, "Import the file with `aive import` first.");
-  if (!/^[A-Za-z0-9._-]+$/.test(opts.model)) throw aive.error("TRANSCRIBE_BAD_PARAMS", `"${opts.model}" is not a valid whisper model name.`, "Use a name like tiny.en, base or small.");
+  let modelFile: string;
+  try {
+    modelFile = aive.whisperModelPath(opts.model); // also the name check: plain lower-case names only
+  } catch {
+    throw aive.error("TRANSCRIBE_BAD_PARAMS", `"${opts.model}" is not a valid whisper model name.`, "Use a name like tiny.en, base or small.");
+  }
   if (!(opts.chunkSeconds >= MIN_CHUNK_SECONDS)) throw aive.error("TRANSCRIBE_BAD_PARAMS", `chunkSeconds must be at least ${MIN_CHUNK_SECONDS} (got ${opts.chunkSeconds}).`, "Set transcript.chunkSeconds to 60 or more.");
   const key = { fingerprint: info.fingerprint, params: { model: opts.model, language: opts.language, chunkSeconds: opts.chunkSeconds, alg: ALGORITHM } };
 
@@ -484,10 +489,9 @@ export async function transcribe(ctx: PluginContext, media: TranscribeMedia, opt
   };
   if (!info.hasAudio || info.duration <= 0) return store(emptyTranscript(opts.model, "none"));
 
-  const modelFile = path.join(aive.paths.global().models, "whisper", `ggml-${opts.model}.bin`);
   if (!existsSync(modelFile)) {
     throw aive.error("MODEL_NOT_FOUND", `Whisper model "${opts.model}" is not installed (looked for ${modelFile}).`,
-      `Run \`aive doctor\` to install it (development: node scripts/fetch-models.mjs --models ${opts.model}), or pick another model with transcript.model.`, { model: opts.model, path: modelFile });
+      `Install it with \`node scripts/fetch-models.mjs --models ${opts.model}\` (\`aive doctor\` checks what is installed), or pick another model with transcript.model.`, { model: opts.model, path: modelFile });
   }
 
   const signal = opts.signal ?? ctx.signal;

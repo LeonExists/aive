@@ -130,6 +130,8 @@ export interface AiveSdk {
   };
   /** Locate a bundled tool binary other than ffmpeg (e.g. "whisper-cli"): env AIVE_<NAME> → AIVE_HOME/bin → PATH. */
   tool: typeof import("../engine/tools.ts").resolveTool;
+  /** Path of the ggml whisper model `<name>` (`<models>/whisper/ggml-<name>.bin`); throws MODEL_NAME_INVALID for a name that is not plain (no path tricks). */
+  whisperModelPath: typeof import("../engine/tools.ts").whisperModelPath;
   frames: {
     renderTimeline: typeof import("../compositor/frames.ts").renderFrames;
     renderSource: typeof import("../compositor/frames.ts").renderSourceFrames;

@@ -12,7 +12,7 @@ import { renderFrame } from "../../../src/compositor/frames.ts";
 import { readProject, writeProject } from "../../../src/core/project.ts";
 import type { Clip } from "../../../src/core/types.ts";
 import { jsonData, makeSandbox, removeSandbox, runCli, type Run, type Sandbox } from "../../cli/cli-helpers.ts";
-import { locate, sentences, tokens, transcriptTokens } from "../../../plugins/vision-transcript/words.ts";
+import { contentWords, locate, sentences, tokens, transcriptTokens } from "../../../plugins/vision-transcript/words.ts";
 import { testContext } from "../../helpers/plugin-ctx.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -53,9 +53,34 @@ describe("sentences and loose matching (pure)", () => {
     const loose = locate(["phone"], toks("holding a portrait smartphone"))!;
     assert.deepEqual([loose.exact, loose.first], [false, 3]);
     assert.equal(locate(["phones"], toks("a phone"))?.exact, false, "a plural finds the singular");
-    assert.equal(locate(["one", "second"], transcriptTokens(words.slice(2, 5)))?.contiguous, true);
+    assert.equal(locate(tokens("one second"), transcriptTokens(words.slice(2, 5)))?.contiguous, true);
     assert.deepEqual([locate(["second", "ah"], toks("Ah, one second"))!.contiguous, locate(["at"], toks("what"))], [false, null], "two letters are not a stem or a part of a word");
     assert.equal(locate(["banana"], toks("a phone")), null);
+  });
+});
+
+describe("natural phrasing and partial matches (pure)", () => {
+  const toks = (text: string): { text: string; word: number }[] => tokens(text).map((t, i) => ({ text: t, word: i }));
+
+  test("stop words (English and German) are dropped from a query; a query of only stop words is kept", () => {
+    assert.deepEqual(contentWords(tokens("the part where I look at my phone")), ["look", "phone"]);
+    assert.deepEqual(contentWords(tokens("look at my phone")), ["look", "phone"]);
+    assert.deepEqual(contentWords(tokens("der Teil wo ich auf mein Handy schaue")), ["handy", "schaue"]);
+    assert.deepEqual(contentWords(tokens("the")), ["the"]);
+  });
+
+  test("locate counts the query words found; with a minimum it also accepts some of them", () => {
+    const text = toks("a person looking down at a phone");
+    assert.deepEqual([locate(["look", "phone"], text)?.matched, locate(["look", "phone"], text)?.exact], [2, false]);
+    assert.equal(locate(["look", "banana"], text), null, "by default every word is needed");
+    const some = locate(["look", "banana"], text, 1)!;
+    assert.deepEqual([some.matched, some.contiguous], [1, false]);
+    assert.equal(locate(["banana", "kiwi"], text, 1), null);
+  });
+
+  test("numbers in a query match digits and words in a description", () => {
+    assert.ok(locate(tokens("thirty percent"), toks("revenue up 30% this year")));
+    assert.ok(locate(tokens("3 steps"), toks("three steps on a whiteboard")));
   });
 });
 
@@ -119,6 +144,23 @@ describe("aive vision find and vision timeline", { skip }, () => {
     assert.match(human.stdout, /Only 1 of \d+ shots are described/);
   });
 
+  test("natural phrasing: stop words are dropped and more matched words rank first, so the phone shot comes first", async () => {
+    for (const q of ["look at my phone", "the part where I look at my phone", "Der Teil, wo ich auf mein phone schaue"]) {
+      const d = await json<FindData & { queryWords: string[] }>("vision", "find", q);
+      const first = d.candidates[0]!;
+      assert.deepEqual([first.kind, first.shot], ["picture", 3], `${q}: ${JSON.stringify(d.candidates.map((c) => [c.kind, c.shot, c.text]))}`);
+    }
+    assert.deepEqual((await json<FindData & { queryWords: string[] }>("vision", "find", "the part where I look at my phone")).queryWords, ["look", "phone"]);
+  });
+
+  test("numbers in a query match digits and words in speech: 'thirty percent' finds 'up 30%'", async () => {
+    const d = await json<FindData>("vision", "find", "thirty percent");
+    const speech = d.candidates.find((c) => c.kind === "speech")!;
+    assert.ok(speech && speech.source[0] > 35 && speech.source[1] < 41, JSON.stringify(d.candidates));
+    assert.ok(speech.text.includes("30%") || /thirty percent/i.test(speech.text), speech.text);
+    assert.deepEqual((await json<FindData>("vision", "find", "30%")).candidates.map((c) => c.source), d.candidates.map((c) => c.source));
+  });
+
   test("find 'second' is a speech hit (the sentence with 'one second'), with its timeline range", async () => {
     const d = await json<FindData>("vision", "find", "second");
     const speech = d.candidates.find((c) => c.kind === "speech" && /one second/i.test(c.text))!;
@@ -130,7 +172,11 @@ describe("aive vision find and vision timeline", { skip }, () => {
 
   test("all query words must be present; case is ignored; a phrase in order ranks first; a moment that is not in the edit says so", async () => {
     assert.equal((await json<FindData>("vision", "find", "PHONE orange")).candidates[0]!.kind, "picture");
-    assert.equal((await json<FindData>("vision", "find", "phone banana")).total, 0);
+    const partial = await json<FindData & { queryWords: string[] }>("vision", "find", "phone banana");
+    assert.deepEqual(partial.queryWords, ["phone", "banana"]);
+    assert.ok(partial.total >= 1 && partial.candidates.every((c) => (c as { matchedWords?: number }).matchedWords === 1), "phone alone is half of the query: listed, marked as partial");
+    assert.match((await cli("vision", "find", "phone banana")).stdout, /picture[^\n]* · 1 of 2 words/);
+    assert.equal((await json<FindData>("vision", "find", "banana kiwi")).total, 0);
     await setClips([{ id: "c1", media: "m1", in: 0, out: 10, at: 0 }]);
     const out = await json<FindData>("vision", "find", "phone");
     assert.deepEqual([out.candidates[0]!.timeline, out.candidates[0]!.clips], [[], []]);
@@ -138,7 +184,7 @@ describe("aive vision find and vision timeline", { skip }, () => {
     assert.match(human.stdout, /not in the current edit \(cut out or never placed\): nothing to cut/);
     assert.doesNotMatch(human.stdout, /aive cut delete/);
     assert.equal(JSON.parse((await cli("vision", "find", "--json")).stdout).error.code, "USAGE");
-    assert.match((await cli("vision", "find", "phone banana")).stdout, /^Nothing found for "phone banana"/);
+    assert.match((await cli("vision", "find", "banana kiwi")).stdout, /^Nothing found for "banana kiwi"/);
   });
 
   test("vision timeline: per clip the timeline range, media and source range, the description and what is said, cut to the clip", async () => {
@@ -178,7 +224,7 @@ describe("aive vision find and vision timeline", { skip }, () => {
     await setClips([{ id: "c1", media: "m1", in: 30, out: 130, at: 0 }]);
     const d = await json<FindData>("vision", "find", "phone");
     const cut = d.candidates[0]!.cut!;
-    assert.match(cut, /^aive cut delete 0:35\.033-1:05\.034 --why "remove phone"$/);
+    assert.match(cut, /^aive cut delete 0:35\.033-1:05\.033 --why "remove phone"$/, "the frame-snapped shot range, no extra millisecond");
     assert.deepEqual(d.candidates[0]!.cuts, [cut]);
     const [, range] = /^aive cut delete (\S+) --why/.exec(cut)!;
     const run = await cli("cut", "delete", range!, "--why", "remove phone");
@@ -187,6 +233,11 @@ describe("aive vision find and vision timeline", { skip }, () => {
     assert.equal(v.cuts.length, 1);
     assert.deepEqual(v.sheets[0]!.cells.map((c) => [c.cut, c.role]), [[1, "minus"], [1, "before"], [1, "after"], [1, "plus"]], "cells link to their cut");
     const proj = await readProject(project);
+    // exactly the shot's 900 frames are gone: the head ends at the shot's first frame, the tail starts at the next shot's first frame
+    const [head, tail] = (proj.tracks[0] as { clips: Clip[] }).clips as [Clip, Clip];
+    assert.deepEqual([head.out, tail.in, tail.out], [65.033, 95.033, 130]);
+    assert.equal(Math.round((tail.in! - head.out!) * 30), 900);
+    assert.equal(testContext().aive.timeline.frameCount(testContext().aive.timeline.timelineDuration(proj), 30), 2100, "3000 frames minus the shot's 900, not 2099");
     const mean = async (frame: number): Promise<number[]> => {
       const img = await renderFrame(project, proj, frame);
       const { width, height } = proj.output;

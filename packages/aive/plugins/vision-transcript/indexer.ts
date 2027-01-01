@@ -14,6 +14,7 @@ import { access, mkdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { ImportHookMedia, PluginContext } from "../../src/core/plugin-api.ts";
 import type { MediaInfo, Shot, Transcript } from "../../src/core/types.ts";
+import { acquireLock, lockText, type HeldLock } from "./lock.ts";
 import { scan, type ScanResult, type ScanThumb } from "./scan.ts";
 import { attachDescriptions, bestShot, clock, covers, planPasses, renderTimeline, shotEntries, shotListText, type Description, type IndexSheet, type Pass, type ShotEntry, type TimelineInput } from "./timeline.ts";
 import { transcribe } from "./transcribe.ts";
@@ -324,9 +325,61 @@ async function keepUntilDone<T>(dir: string, kinds: string[], work: () => Promis
  * descriptions are never touched. A transcription that fails (no model, say) does not stop the index: the reason is kept
  * (it shows in `timeline.md` and as `transcriptError`). Media without picture get an empty shot list and their transcript.
  * Honours `signal` (default `ctx.signal`).
- * @throws AiveError from the scan (SCAN_*, FFMPEG_*), THUMBNAIL_DAMAGED, or when cancelled.
+ *
+ * One run at a time per media: the run holds `index.lock` in the analysis folder (pid, stage, progress; see lock.ts).
+ * When another live process holds it, this throws INDEX_RUNNING ("indexing in progress (transcript 40%)") instead of
+ * starting a second whisper run; with `wait` it polls every `pollMs` (default 1 s) until that run is done and then
+ * carries on (nearly everything is cached by then).
+ * @throws AiveError from the scan (SCAN_*, FFMPEG_*), THUMBNAIL_DAMAGED, INDEX_RUNNING, or when cancelled.
  */
-export async function indexMedia(ctx: PluginContext, media: IndexMedia, opts: { force?: boolean; signal?: AbortSignal } = {}): Promise<IndexResult> {
+export async function indexMedia(ctx: PluginContext, media: IndexMedia, opts: { force?: boolean; signal?: AbortSignal; wait?: boolean; pollMs?: number } = {}): Promise<IndexResult> {
+  const a = ctx.aive;
+  const lock = await claimIndex(ctx, media, opts);
+  // Progress of the scan and the transcription goes to the lock file as well, so `vision status` can show it.
+  const tracked: PluginContext = {
+    ...ctx,
+    aive: {
+      ...a,
+      progress: (label, fraction) => {
+        a.progress(label, fraction);
+        if (label.startsWith("scan ")) lock.set("pictures", fraction);
+        else if (label.startsWith("transcribe ")) lock.set("transcript", fraction);
+      },
+    },
+  };
+  try {
+    return await indexLocked(tracked, media, opts, lock);
+  } finally {
+    await lock.release();
+  }
+}
+
+/** Takes the media's index lock, or says (or waits) when another run holds it. */
+async function claimIndex(ctx: PluginContext, media: IndexMedia, opts: { signal?: AbortSignal; wait?: boolean; pollMs?: number }): Promise<HeldLock> {
+  const a = ctx.aive;
+  const dir = a.analysis.analysisDir(media.projectDir, media.id);
+  const signal = opts.signal ?? ctx.signal;
+  let told = 0;
+  for (;;) {
+    const got = await acquireLock(dir);
+    if ("held" in got) return got.held;
+    const { busy } = got;
+    const what = `indexing in progress (${lockText(busy)})`;
+    if (opts.wait !== true) {
+      throw a.error("INDEX_RUNNING", `${media.id}: ${what}${busy.pid > 0 ? `, started ${busy.startedAt} by process ${busy.pid}` : ""}.`,
+        `Do not start a second one: wait and check \`aive vision status ${media.id}\` until it says the index is there (or run this again with --wait).`, { media: media.id, stage: busy.stage, progress: busy.progress, pid: busy.pid });
+    }
+    if (signal?.aborted === true) throw a.error("PROCESS_ABORTED", "Waiting for the index was cancelled.", "Run the command again when you want to continue.");
+    if (Date.now() - told > 10_000) {
+      a.log(`${media.id}: ${what}; waiting for it to finish`);
+      told = Date.now();
+    }
+    await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 1000));
+  }
+}
+
+/** {@link indexMedia} with the lock held. */
+async function indexLocked(ctx: PluginContext, media: IndexMedia, opts: { force?: boolean; signal?: AbortSignal }, lock: HeldLock): Promise<IndexResult> {
   const a = ctx.aive;
   const info = media.ref.info;
   if (info === undefined) throw a.error("MEDIA_NOT_IMPORTED", `Media ${media.id} has no probe information.`, "Import the file with `aive import` first.");
@@ -340,6 +393,7 @@ export async function indexMedia(ctx: PluginContext, media: IndexMedia, opts: { 
 
   // Stage 1: shots and thumbnails (one decode pass).
   a.progress(`${label}: pictures`, 0);
+  lock.set("pictures", 0);
   let scanned: ScanResult = { shots: [], thumbs: [] };
   if (info.hasVideo) {
     scanned = await keepUntilDone(dir, force ? ["shots", "thumbs"] : [], () =>
@@ -352,6 +406,7 @@ export async function indexMedia(ctx: PluginContext, media: IndexMedia, opts: { 
 
   // Stage 2: transcript. Failing here must not lose the visual index, nor an older transcript.
   a.progress(`${label}: transcript`, 0.4);
+  lock.set("transcript", 0);
   if (s.transcriptEnabled) {
     await keepUntilDone(dir, force ? ["transcript"] : [], async () => {
       try {
@@ -371,6 +426,7 @@ export async function indexMedia(ctx: PluginContext, media: IndexMedia, opts: { 
 
   // Stage 3: index sheets, then the text.
   a.progress(`${label}: sheets`, 0.8);
+  lock.set("sheets", 0);
   const sheets = scanned.thumbs.length === 0 ? [] : await buildSheets(ctx, media, info, scanned, s, force);
   if (scanned.thumbs.length === 0) await a.analysis.deleteAnalysis(media.projectDir, media.id, "sheets");
   const timeline = await writeTimeline(ctx, media);

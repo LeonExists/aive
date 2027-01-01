@@ -153,7 +153,7 @@ describe("aive vision zoom and verify", { skip }, () => {
     const human = await cli("vision", "verify");
     assert.match(human.stdout, new RegExp(`^timeline v${d.version} · 0:14\\.73 · timeline time · 2 cuts · page 1 of 1 · 1 sheet \\(~[\\d,]+ tokens\\)\\n`));
     assert.match(human.stdout, /cut 1: c1 → c2 at 0:04\.73\ncut 2: c2 → c3 at 0:09\.73\n/);
-    assert.match(human.stdout, new RegExp(`sheet 1/1: ${path.join(project, ".aive", "vision", "verify").replaceAll("\\", "\\\\")}`.replaceAll(".", "\\.")));
+    assert.match(human.stdout, new RegExp(`sheet 1/1: ${path.join(project, ".aive", "vision", "_verify").replaceAll("\\", "\\\\")}`.replaceAll(".", "\\.")));
   });
 
   test("verify --cuts: the picture in the after cell is the next clip's frame (matches a renderFrame of it), not the previous clip's", async () => {

@@ -15,6 +15,7 @@ import type { AivePlugin, AiveSdk, CliCommand, CommandResult, ImportHookMedia, P
 import type { MediaRef, Project } from "../../src/core/types.ts";
 import { describeShots, indexMedia, loadIndex, readSettings, viewTimeline, type DescribeTarget, type IndexMedia, type IndexResult, type TimelineFilter } from "./indexer.ts";
 import { findMedia as findMediaIn, openProject as openProjectIn, parse as parseIn, usageError as usageErrorIn } from "./common.ts";
+import { lockText, readLock } from "./lock.ts";
 import { runFind, runTimelineView } from "./find.ts";
 import { runVerify, runZoom } from "./look.ts";
 import { transcriptCommand } from "./transcript-cmd.ts";
@@ -35,7 +36,7 @@ export async function importHook(media: ImportHookMedia, ctx: PluginContext): Pr
     throw ctx.aive.error(
       "TRANSCRIBE_FAILED",
       `The transcript of ${media.id} could not be made: ${r.transcriptError}`,
-      "Install the model (`aive doctor`) or pick an installed one with `aive settings set transcript.model <name>`; or turn transcription off with `aive settings set transcript.enabled false`. Then run `aive vision index " + media.id + "`.",
+      "Install the model (`node scripts/fetch-models.mjs --models <name>`; `aive doctor` checks it) or pick an installed one with `aive settings set transcript.model <name>`; or turn transcription off with `aive settings set transcript.enabled false`. Then run `aive vision index " + media.id + "`.",
       { media: media.id, reason: r.transcriptError },
     );
   }
@@ -45,7 +46,7 @@ export async function importHook(media: ImportHookMedia, ctx: PluginContext): Pr
 // helpers
 
 const USAGE = [
-  "aive vision index [<media>… | --all] [--force]",
+  "aive vision index [<media>… | --all] [--force] [--wait]",
   'aive vision describe <media> <#shot | a-b> "<what the picture shows>" [--by <name>]',
   "aive vision describe <media> --from-file <descriptions.json>",
   "aive vision status [<media>…]",
@@ -56,13 +57,13 @@ const USAGE = [
   "aive vision timeline [--range a-b]",
   "aive vision help",
   "",
-  "index: shots, thumbnails, transcript (when transcript.enabled), index sheets and timeline.md; cached, --force recomputes. Runs automatically at import. Without a media it indexes all of them.",
+  "index: shots, thumbnails, transcript (when transcript.enabled), index sheets and timeline.md; cached, --force recomputes. Runs automatically at import. Without a media it indexes all of them. One run per media at a time: while another process indexes it, this says \"indexing in progress (transcript 40%)\" and stops (--wait waits for it instead); `status` shows it as running.",
   "describe: the vision subagent writes what it sees back, by shot number or by a source time range (it attaches to the shot it overlaps most). --from-file takes a JSON array of { \"shot\": 3, \"text\": \"…\" } or { \"t0\": 65, \"t1\": 95, \"text\": \"…\" } for batch writes.",
-  "status: what exists per media (transcript, shots, sheets, described shots).",
+  "status: what exists per media (transcript, shots, sheets, described shots) and whether an index is running (stage, %).",
   "show: prints timeline.md (per shot: source time range, sheet cells, Picture, Said) and the paths of the index sheets to look at. --range a-b (source time) or --shots 3-4 shows only those shots; the header gives the text's token estimate.",
   "zoom: source frames at a higher rate (--fps 1-10, default vision.zoomFps) over a SOURCE time range as contact sheets under the media's analysis folder (zoom/); the rate is lowered to fit --max-tokens (default vision.tokenBudget) and the output says so.",
-  "verify: frames of the EDITED timeline as the render shows them, as contact sheets under .aive/vision/verify/, labelled in TIMELINE time with clip ids. Default --cuts: one row per cut between clips [1 s before, last frame before, first frame after, 1 s after]; paged by the token budget (--page N). Or times `14.7,30` or a range `10-20@2`.",
-  "find: the part of the footage matching the words (all must appear) in shot descriptions (pictures) and the transcript (speech), ranked; each candidate has its SOURCE range, where it is in the edit (TIMELINE ranges) and the `aive cut delete` that removes it.",
+  "verify: frames of the EDITED timeline as the render shows them, as contact sheets under .aive/vision/_verify/, labelled in TIMELINE time with clip ids. Default --cuts: one row per cut between clips [1 s before, last frame before, first frame after, 1 s after]; paged by the token budget (--page N). Or times `14.7,30` or a range `10-20@2`.",
+  "find: the part of the footage matching the words in shot descriptions (pictures) and the transcript (speech), ranked (words like the, at, my, der are ignored; places with more of your words rank first, at least half must match; numbers match as digits or words, `30%` as `thirty percent`); each candidate has its SOURCE range, where it is in the edit (TIMELINE ranges) and the `aive cut delete` that removes it.",
   "timeline: the edited project as text, in TIMELINE time: per clip its range, media and source range, the descriptions and the words inside it. Read this to describe the video after edits. --range a-b limits it (timeline time).",
   "Two time spaces: SOURCE time is the media file's own clock (index, describe, zoom, show); TIMELINE time is the edited result (verify, timeline, cut). Outputs say which.",
   "Times are m:ss.s or seconds. Add --json for machine-readable output.",
@@ -111,7 +112,7 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" 
 /** `aive vision index`. */
 async function runIndex(args: string[], ctx: PluginContext): Promise<CommandResult> {
   const a = ctx.aive;
-  const { values, positionals } = parse(a, args, { all: { type: "boolean" }, force: { type: "boolean" } });
+  const { values, positionals } = parse(a, args, { all: { type: "boolean" }, force: { type: "boolean" }, wait: { type: "boolean" } });
   if (values.all === true && positionals.length > 0) throw usageError(a, "Give media or --all, not both.");
   const { dir, project } = await openProject(ctx);
   const ids = values.all === true || positionals.length === 0 ? Object.keys(project.media) : [...new Set(positionals.map((p) => findMedia(a, project, p)))];
@@ -119,7 +120,7 @@ async function runIndex(args: string[], ctx: PluginContext): Promise<CommandResu
   const results: (IndexResult & { sheetList: ReturnType<typeof sheetData> })[] = [];
   const text: string[] = [];
   for (const id of ids) {
-    const r = await indexMedia(ctx, mediaOf(a, dir, id, project.media[id]!), { force: values.force === true });
+    const r = await indexMedia(ctx, mediaOf(a, dir, id, project.media[id]!), { force: values.force === true, wait: values.wait === true });
     results.push({ ...r, sheetList: sheetData(r.sheets, r.shots) });
     text.push(...indexText(r));
   }
@@ -242,7 +243,9 @@ async function runStatus(args: string[], ctx: PluginContext): Promise<CommandRes
     const shots = stored?.shots ?? [];
     const sheetTokens = stored?.sheets.reduce((n, s) => n + s.tokens, 0) ?? 0;
     const described = stored === null ? 0 : attachDescriptions(shots, stored.descriptions).size;
+    const lock = await readLock(a.analysis.analysisDir(dir, id));
     const entry = {
+      indexing: lock === null ? null : { stage: lock.stage, progress: lock.progress, pid: lock.pid, startedAt: lock.startedAt },
       media: id,
       file: path.basename(ref.path),
       duration: info?.duration ?? null,
@@ -255,6 +258,7 @@ async function runStatus(args: string[], ctx: PluginContext): Promise<CommandRes
     const tText = t === null ? `${transcript.state}` : `${transcript.state} · ${t.model}, ${t.language}, ${plural(t.words.length, "word")}${transcript.wanted === undefined ? "" : ` (setting is ${transcript.wanted}: \`aive vision index ${id} --force\` redoes it)`}`;
     text.push(
       `${id}  ${entry.file}${info === undefined ? "" : `  ${clock(info.duration)} (source time)`}`,
+      ...(lock === null ? [] : [`  index: running (${lockText(lock)}); wait for it (poll \`aive vision status ${id}\`), do not start another`]),
       `  transcript: ${tText}`,
       `  shots: ${entry.shots.state}${shots.length > 0 ? ` · ${shots.length}` : ""} · sheets: ${entry.sheets.state}${entry.sheets.count > 0 ? ` · ${entry.sheets.count} (~${thousands(sheetTokens)} tokens)` : ""} · described ${described}/${shots.length}`,
     );
@@ -313,6 +317,12 @@ const SUBS: Record<string, (args: string[], ctx: PluginContext) => Promise<Comma
   timeline: (args, ctx) => runTimelineView(args, ctx, USAGE),
 };
 
+/** The usage lines and the explanation of one subcommand, cut out of {@link USAGE}. */
+function subUsage(name: string): string {
+  const lines = USAGE.split("\n").filter((l) => l.startsWith(`aive vision ${name} `) || l === `aive vision ${name}` || l.startsWith(`${name}: `));
+  return lines.join("\n");
+}
+
 /** The `aive vision` command. */
 export const visionCommand: CliCommand = {
   name: "vision",
@@ -322,6 +332,10 @@ export const visionCommand: CliCommand = {
     const [name, ...rest] = args;
     if (name === undefined || name === "help" || name === "--help" || name === "-h") return { data: { usage: USAGE }, text: USAGE };
     const sub = Object.hasOwn(SUBS, name) ? SUBS[name] : undefined;
+    if (sub !== undefined && rest.some((r) => r === "--help" || r === "-h")) {
+      const usage = subUsage(name);
+      return { data: { usage }, text: usage };
+    }
     if (sub === undefined) {
       const guess = ctx.aive.suggest.closest(name, [...Object.keys(SUBS), "help"]);
       throw ctx.aive.error("UNKNOWN_SUBCOMMAND", `Unknown vision subcommand "${name}".${guess ? ` Did you mean \`${guess}\`?` : ""}`, `Usage:\n${USAGE}`, { subcommand: name, ...(guess ? { didYouMean: guess } : {}) });

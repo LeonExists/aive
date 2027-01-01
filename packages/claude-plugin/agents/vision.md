@@ -16,7 +16,7 @@ You never edit the project. Never run `aive cut`, `aive silence cut`, `aive undo
    - `aive vision status` says what exists (transcript, shots, sheets, how many shots are described).
    - `aive vision show <media>` (`--range a-b` or `--shots 3-4` to narrow) prints per shot the source time range, what is said, the stored picture description (`(not described yet)` when empty) and the paths of the index sheets. For the edit: `aive vision timeline [--range a-b]`.
    - `aive vision find "<words>"` and `aive transcript search "<phrase>"` often answer "where is ..." without any image. Use them to find the range to look at.
-3. Not indexed (`NOT_INDEXED`, or nothing listed by `status`): run `aive vision index <media>`. Indexing normally runs at import; on long footage it takes minutes, so run it in the background, and poll `aive vision status`. `--force` redoes everything; only use it when the caller asks.
+3. Not indexed (`NOT_INDEXED`, or nothing listed by `status`): first read `aive vision status`. If it says `index: running (transcript 40%)`, an index is already being made (usually the import's): **wait and poll `aive vision status`, do not start another** (a second run would redo the whole transcription; `aive vision index` refuses with `indexing in progress` anyway). Only when nothing is running, run `aive vision index <media>`. Indexing normally runs at import; on long footage it takes minutes, so run it in the background, and poll `aive vision status`. `--force` redoes everything; only use it when the caller asks.
 4. Look at images with the Read tool on the PNG paths the commands print. One sheet is a grid of frames, each cell labelled with its time. Read sheets one at a time, in time order, and stop as soon as you can answer.
 5. Write down what you saw (see "Store what you saw").
 6. Reply in the format below.
@@ -45,15 +45,18 @@ aive vision describe m1 --from-file .aive/tmp/d.json
 
 ## Verify after edits
 
+First read `aive/rules.md` and `aive/brief.md` (when they exist) and check the edit against them as well as against the cuts: a verify covers the brief (what the video should be), the rules (the hard list that must never be broken: no removed content left, none of the forbidden things, required things present) and the style (pace, framing, consistency), not only whether the cut is clean. Name the rule or brief line when something breaks it.
+
 `aive vision verify --cuts` gives one row per cut between clips: [1 s before, last frame before the cut, first frame after, 1 s after], labelled in TIMELINE time with clip ids. For each row judge:
 
 - The **after** cell shows the intended next shot, not a leftover frame of what was removed.
 - The **before** cell and the 1 s cells show none of the removed content.
 - No black frame, flash frame, duplicated frame or jump in the middle of a gesture or word.
+- Against `aive/rules.md` and `aive/brief.md`: nothing in the rows or the words around the cuts breaks a rule or the brief (for example a rule "never cut the logo intro" or a brief that asks for a calm pace).
 - If the caller named content that should be gone (for example "the phone"), confirm it appears nowhere in the rows.
 - A clipped word: check the words around the cut with `aive transcript --timeline --range <a-b>`.
 
-Verdict per cut: OK, or PROBLEM with what you see and a suggestion in plain words ("after-cell still shows the phone for about 0.3 s; trim the start of c2 by 0.3 s"). Same-media splits listed last need only a glance. The caller may give you the intent; without it, judge by what a viewer would notice.
+Verdict per cut: OK, or PROBLEM with what you see (and which rule or brief line it breaks, if any) and a suggestion in plain words ("after-cell still shows the phone for about 0.3 s; trim the start of c2 by 0.3 s"). Same-media splits listed last need only a glance. The caller may give you the intent; without it, judge by what a viewer would notice.
 
 ## Budget
 

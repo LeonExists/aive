@@ -5,7 +5,7 @@
  * Plugin boundary: runtime access to core only through `ctx.aive`; core is imported for types only.
  */
 import type { PluginContext } from "../../src/core/plugin-api.ts";
-import type { MediaInfo, Project, Seconds, Silence, Transcript } from "../../src/core/types.ts";
+import type { MediaInfo, Project, Seconds, Silence, Transcript, TranscriptWord } from "../../src/core/types.ts";
 
 /** What {@link detectSilences} needs to know about one media file. */
 export interface DetectMedia {
@@ -97,7 +97,7 @@ export async function detectSilences(
  * are real words or too ambiguous, so they are never in a built-in list.
  */
 export const BUILTIN_FILLERS: Readonly<Record<string, readonly string[]>> = {
-  en: ["um", "uh", "uhm", "erm", "hmm"],
+  en: ["um", "uh", "uhm", "erm", "hmm", "ah"],
   de: ["äh", "ähm", "öhm", "hm"],
 };
 
@@ -150,10 +150,15 @@ export function findFillers(transcript: Transcript, fillers: readonly string[]):
 
 /** What is said just before and after a source range: `…"and that's it" ▸ "so next"…` (for lists shown to the user). */
 export function wordsAround(transcript: Transcript, t0: Seconds, t1: Seconds, count = 3): string {
+  return contextOf(transcript.words, t0, t1, count);
+}
+
+/** {@link wordsAround} on a plain word list. */
+function contextOf(words: readonly TranscriptWord[], t0: Seconds, t1: Seconds, count = 3): string {
   const slack = 0.05;
   const before: string[] = [];
   const after: string[] = [];
-  for (const w of transcript.words) {
+  for (const w of words) {
     if (w.t1 <= t0 + slack) before.push(w.w.trim());
     else if (w.t0 >= t1 - slack && after.length < count) after.push(w.w.trim());
   }
@@ -182,6 +187,11 @@ export interface MediaRanges {
   mediaId: string;
   ranges: SourceRange[];
   kind: "silence" | "filler";
+  /**
+   * Silences: the media's transcript words. Then each cut's `text` is built from the words of the clip that holds it
+   * (words outside the clip, e.g. removed by an earlier cut, are not shown) instead of the range's own `text`.
+   */
+  words?: readonly TranscriptWord[];
 }
 
 /** One cut on the timeline. */
@@ -216,7 +226,7 @@ export const MIN_CUT_FRAMES = 2;
  * Turns source ranges into timeline cuts. Each range is shrunk by `pad` on both sides when it is a silence
  * (so a bit of the pause stays), or grown by `fillerPad` when it is a filler (the word plus a hair, but never into
  * the neighbouring words: see `bounds`), mapped through every clip of that media whose audio is heard (not muted,
- * volume above 0), dropped when shorter than 2 frames, and overlapping cuts are merged (a merged cut takes the kind
+ * volume above 0), dropped when shorter than 2 frames, and overlapping or touching cuts are merged (a merged cut takes the kind
  * and text of its longest part, a filler on a tie). Silences shorter than `minSilence` are ignored. Ranges whose
  * clips are all silent are returned in `skipped` (so the user can be told). The cuts are sorted by time.
  */
@@ -227,12 +237,14 @@ export function planTimelineCuts(
   opts: { pad: number; minSilence?: number; fillerPad?: number },
 ): { cuts: TimelineCut[]; skipped: SkippedRange[] } {
   const { sourceToTimeline, resolveClips } = ctx.aive.timeline;
-  const audible = new Set(resolveClips(project).filter((rc) => !rc.muted && (rc.clip.volume ?? 1) > 0).map((rc) => `${rc.trackId}\u0000${rc.clip.id}`));
+  const resolved = resolveClips(project);
+  const byKey = new Map(resolved.map((rc) => [`${rc.trackId}\u0000${rc.clip.id}`, rc]));
+  const audible = new Set(resolved.filter((rc) => !rc.muted && (rc.clip.volume ?? 1) > 0).map((rc) => `${rc.trackId}\u0000${rc.clip.id}`));
   const minLen = MIN_CUT_FRAMES / project.output.fps - 1e-6;
   const fillerPad = opts.fillerPad ?? 0.05;
   const found: TimelineCut[] = [];
   const skipped: SkippedRange[] = [];
-  for (const { mediaId, ranges, kind } of perMedia) {
+  for (const { mediaId, ranges, kind, words } of perMedia) {
     for (const r of ranges) {
       if (kind === "silence" && r.t1 - r.t0 < (opts.minSilence ?? 0) - 1e-9) continue;
       const s0 = kind === "silence" ? r.t0 + opts.pad : Math.max(r.bounds?.[0] ?? 0, r.t0 - fillerPad, 0);
@@ -246,9 +258,16 @@ export function planTimelineCuts(
       }
       for (const hit of heard) {
         if (hit.to - hit.from < minLen) continue;
+        const rc = byKey.get(`${hit.track}\u0000${hit.clip}`);
+        // A pause is seen through the clip that holds it: its part of the pause, and the words of that clip around it.
+        const inClip = kind === "silence" && rc !== undefined;
+        const source: [Seconds, Seconds] = inClip ? [Math.max(r.t0, rc.srcIn), Math.min(r.t1, rc.srcOut)] : [r.t0, r.t1];
+        const text = inClip && words !== undefined
+          ? contextOf(words.filter((w) => (w.t0 + w.t1) / 2 >= rc.srcIn && (w.t0 + w.t1) / 2 < rc.srcOut), source[0], source[1])
+          : r.text;
         found.push({
-          t0: hit.from, t1: hit.to, kind, media: mediaId, source: [r.t0, r.t1],
-          ...(r.text === undefined ? {} : { text: r.text }),
+          t0: hit.from, t1: hit.to, kind, media: mediaId, source,
+          ...(text === undefined ? {} : { text }),
           ...(kind === "filler" ? { words: r.words ?? 1 } : {}),
         });
       }
@@ -260,7 +279,7 @@ export function planTimelineCuts(
   for (const cut of found) {
     const last = merged.at(-1);
     const len = cut.t1 - cut.t0;
-    if (last === undefined || cut.t0 >= last.t1 - 1e-9) {
+    if (last === undefined || cut.t0 > last.t1 + 1e-9) {
       merged.push({ ...cut });
       longest = len;
       continue;

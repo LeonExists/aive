@@ -23,6 +23,8 @@ aive import <file-or-files> --json
 
 Probes the file, normalises VFR, makes proxies, then runs the **index** (shots, contact sheets, Whisper transcript). On long footage this takes minutes: start it in the background, poll `aive vision status`, and do not re-run it without need (it resumes and is cached). Note the media ids (`m1`, ...). Interrupted? Run the same command again.
 
+Import only adds the media to the pool; **the timeline stays empty** until you place footage. The output ends with `The timeline is empty. Place the footage: aive cut rough m1 0-<duration> --why "..."` (JSON field `next`): run it (or a content cut, step 4) before any `aive cut delete` or `aive vision timeline`.
+
 ## 3. Get the picture in text
 
 ```sh

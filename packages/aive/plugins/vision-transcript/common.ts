@@ -111,12 +111,6 @@ export function exactTime(a: AiveSdk, t: number): string {
   return text.endsWith(".") ? `${text}0` : text;
 }
 
-/** `t` rounded down to a millisecond (float noise tolerated): a range start written so it never lies after the true frame. */
-export const floorMs = (t: number): number => Math.floor(t * 1000 + 1e-6) / 1000;
-
-/** `t` rounded up to a millisecond (float noise tolerated): a range end written so it never lies before the true frame. */
-export const ceilMs = (t: number): number => Math.ceil(t * 1000 - 1e-6) / 1000;
-
 /** `a–b` in hundredths, e.g. `1:05.50–1:07.73`. */
 export const range2 = (t0: number, t1: number): string => `${clock2(t0)}–${clock2(t1)}`;
 

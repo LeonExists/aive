@@ -117,9 +117,10 @@ describe("toTimelineCuts", () => {
     const p = project([{ id: "v1", kind: "video", clips: [clip("c1", 0, 5, 15)] }]);
     const [c] = toTimelineCuts(ctx, p, [sil([3, 7])], { pad: 0 });
     assert.deepEqual([c!.t0, c!.t1], [0, 2]);
-    assert.deepEqual(c!.source, [3, 7], "source stays the detected range");
+    assert.deepEqual(c!.source, [5, 7], "source is the part of the silence inside the clip");
     const [d] = toTimelineCuts(ctx, p, [sil([13, 30])], { pad: 0 });
     assert.deepEqual([d!.t0, d!.t1], [8, 10]);
+    assert.deepEqual(d!.source, [13, 15]);
     assert.deepEqual(toTimelineCuts(ctx, p, [sil([20, 30]), sil([0, 5])], { pad: 0 }), [], "outside the clip");
   });
 
@@ -167,14 +168,33 @@ describe("toTimelineCuts", () => {
     assert.deepEqual(toTimelineCuts(ctx, p, [sil([8, 13])], { pad: 0 }).map((c) => [c.t0, c.t1]), [[8, 10], [30, 33]]);
   });
 
-  test("overlapping cuts merge (the longest part decides the kind); touching ones stay apart", () => {
+  test("overlapping and touching cuts merge (the longest part decides the kind); separated ones stay apart", () => {
     const cuts = toTimelineCuts(ctx, whole, [sil([10, 12], [20, 22]), fil([11.5, 11.8, '"um"'], [22, 22.3, '"uh"'])], { pad: 0, fillerPad: 0 });
     assert.deepEqual(cuts.map((c) => [c.t0, c.t1, c.kind, c.text]), [
       [10, 12, "silence", undefined],
-      [20, 22, "silence", undefined],
-      [22, 22.3, "filler", '"uh"'],
+      [20, 22.3, "silence", undefined], // the filler touches the pause: one cut
     ]);
     assert.deepEqual(cuts[0]!.source, [10, 12]);
+    assert.equal(toTimelineCuts(ctx, whole, [sil([10, 12], [12.5, 13])], { pad: 0 }).length, 2, "a gap keeps them apart");
+  });
+
+  test("a pause across an earlier cut: context words come from the clip that holds the hit, source is the part inside that clip, and the two parts merge", () => {
+    // source 10-12 was cut out earlier (a word "gone" lived there); c2 follows c1 on the timeline
+    const p = project([{ id: "v1", kind: "video", clips: [clip("c1", 0, 0, 10), clip("c2", 10, 12, 30)] }]);
+    const words = [word("one", 1, 2), word("two", 7, 7.5), word("gone", 10.5, 11.5), word("three", 16, 16.5)];
+    const planned = planTimelineCuts(ctx, p, [{ mediaId: "m1", kind: "silence", words, ranges: [one(7.6, 15.5)] }], { pad: 0 });
+    assert.equal(planned.cuts.length, 1, "touching parts merge into one cut");
+    const [c] = planned.cuts;
+    assert.deepEqual([c!.t0, c!.t1], [7.6, 13.5]);
+    assert.deepEqual(c!.source, [7.6, 15.5]);
+    assert.ok(!/gone/.test(c!.text ?? ""), c!.text);
+    // each part alone (no merge): the hit in c1 sees "two" and then the end of the clip, the hit in c2 the start of the clip and "three"
+    const apart = project([{ id: "v1", kind: "video", clips: [clip("c1", 0, 0, 10), clip("c2", 20, 12, 30)] }]);
+    const parts = planTimelineCuts(ctx, apart, [{ mediaId: "m1", kind: "silence", words, ranges: [one(7.6, 15.5)] }], { pad: 0 }).cuts;
+    assert.deepEqual(parts.map((x) => [x.t0, x.t1, x.source, x.text]), [
+      [7.6, 10, [7.6, 10], `…"one two" ▸ (end)…`],
+      [20, 23.5, [12, 15.5], `…(start) ▸ "three"…`],
+    ]);
   });
 
   test("text of a silence is carried", () => {
@@ -185,7 +205,7 @@ describe("toTimelineCuts", () => {
 
 describe("filler lists per language", () => {
   test("built-in lists by transcript language; er and mm are never in them", () => {
-    assert.deepEqual(fillerWordsFor("en", []), { words: ["um", "uh", "uhm", "erm", "hmm"], source: "builtin" });
+    assert.deepEqual(fillerWordsFor("en", []), { words: ["um", "uh", "uhm", "erm", "hmm", "ah"], source: "builtin" });
     assert.deepEqual(fillerWordsFor("de", []).words, ["äh", "ähm", "öhm", "hm"]);
     assert.equal(fillerWordsFor("en-US", []).source, "builtin");
     assert.equal(fillerWordsFor("DE", []).source, "builtin");

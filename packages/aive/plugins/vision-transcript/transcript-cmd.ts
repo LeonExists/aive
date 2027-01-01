@@ -178,7 +178,9 @@ async function runSearch(args: string[], ctx: PluginContext): Promise<CommandRes
     for (const m of loaded) {
       const run = closestRun(transcriptTokens(m.transcript.words), words, a.suggest.closest);
       if (run !== undefined) {
-        similar = { media: m.id, text: run.text, source: [m.transcript.words[run.first]!.t0, m.transcript.words[run.last]!.t1] };
+        // Shown as the transcript writes it (the matching itself is on the canonical form).
+        const written = m.transcript.words.slice(run.first, run.last + 1).map((w) => w.w.replace(/^[^\p{L}\p{N}%]+|[^\p{L}\p{N}%]+$/gu, "")).join(" ");
+        similar = { media: m.id, text: written, source: [m.transcript.words[run.first]!.t0, m.transcript.words[run.last]!.t1] };
         break;
       }
     }

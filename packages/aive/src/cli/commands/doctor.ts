@@ -6,6 +6,7 @@ import { AiveError } from "../../core/errors.ts";
 import { aiveHome } from "../../core/paths.ts";
 import { readProjectRaw } from "../../core/project.ts";
 import { validateProject } from "../../core/validate.ts";
+import { resolveTool, toolVersion, whisperModelPath } from "../../engine/tools.ts";
 import { parseCommandArgs } from "../args.ts";
 import type { CliContext, CoreCommand } from "./shared.ts";
 import { plural, validationOpts } from "./shared.ts";
@@ -67,6 +68,40 @@ async function checkEncoders(ctx: CliContext): Promise<Check> {
   }
 }
 
+/**
+ * Speech recognition: whisper-cli runs (`--version`), the model `transcript.model` is on disk and, with `transcript.gpu`,
+ * the Metal build runs too. Nothing is installed here: each failing line says what to run. With `transcript.enabled`
+ * off there is nothing to check.
+ */
+async function checkWhisper(ctx: CliContext): Promise<Check[]> {
+  const settings = ctx.settings();
+  if (settings.get("transcript.enabled") === false) return [{ name: "transcript", ok: true, detail: "off (transcript.enabled is false): whisper is not needed" }];
+  const model = String(settings.get("transcript.model"));
+  const cliPath = resolveTool("whisper-cli");
+  const version = await toolVersion(cliPath);
+  const checks: Check[] = [
+    version === null
+      ? { name: "whisper-cli", ok: false, detail: `"${cliPath}" is missing or does not run (--version). Install it with scripts/dev-setup.sh (development), or set AIVE_WHISPER_CLI to its full path.` }
+      : { name: "whisper-cli", ok: true, detail: `${cliPath} — ${version}` },
+  ];
+  try {
+    const file = whisperModelPath(model);
+    checks.push(fs.existsSync(file)
+      ? { name: "whisper model", ok: true, detail: `${model}: ${file} (${Math.round(fs.statSync(file).size / 1e6)} MB)` }
+      : { name: "whisper model", ok: false, detail: `transcript.model "${model}" is not installed (${file}). Fetch it with: node scripts/fetch-models.mjs --models ${model} (or pick an installed one: aive settings set transcript.model <name>).` });
+  } catch (err) {
+    checks.push({ name: "whisper model", ok: false, detail: err instanceof Error ? err.message : String(err) });
+  }
+  if (settings.get("transcript.gpu") === true) {
+    const metal = resolveTool("whisper-cli-metal");
+    const v = await toolVersion(metal);
+    checks.push(v === null
+      ? { name: "whisper gpu", ok: false, detail: `transcript.gpu is on but the Metal build "${metal}" is missing or does not run. Build it with AIVE_WHISPER_METAL=1 scripts/dev-setup.sh (or --with-metal), set AIVE_WHISPER_CLI_METAL, or turn it off: aive settings set transcript.gpu false (transcription then uses the CPU build).` }
+      : { name: "whisper gpu", ok: true, detail: `${metal} — ${v} (Metal)` });
+  }
+  return checks;
+}
+
 /** Checks that the aive home folder can be written. */
 function checkHome(): Check {
   const home = aiveHome();
@@ -102,7 +137,7 @@ async function checkProject(ctx: CliContext, dir: string): Promise<Check> {
 /** The `doctor` command. */
 export const doctorCommand: CoreCommand = {
   name: "doctor",
-  summary: "Check that ffmpeg, the encoders, plugins and the project are in order",
+  summary: "Check that ffmpeg, the encoders, whisper, plugins and the project are in order",
   usage: USAGE,
   async run(args, ctx) {
     parseCommandArgs(args, {}, USAGE);
@@ -116,6 +151,11 @@ export const doctorCommand: CoreCommand = {
     ];
     checks.push(checks[1]!.ok ? await checkEncoders(ctx) : { name: "encoders", ok: false, detail: "skipped: ffmpeg is missing" });
     checks.push(checkHome(), checkPlugins(ctx));
+    try {
+      checks.push(...(await checkWhisper(ctx)));
+    } catch {
+      // A malformed settings file is reported by the project check below, not as a whisper failure.
+    }
     if (ctx.projectDir !== undefined) checks.push(await checkProject(ctx, ctx.projectDir));
     const lines = checks.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`);
     const failed = checks.filter((c) => !c.ok);

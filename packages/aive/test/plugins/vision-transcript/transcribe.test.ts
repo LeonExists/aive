@@ -38,7 +38,7 @@ const norm = (w: string): string => w.toLowerCase().replace(/[^a-z0-9']/g, "");
 
 /** Words of a text in a canonical form, so "30%" and "thirty percent", "3-step" and "three-step" compare equal
  *  (the OS voices and Whisper disagree on how to write numbers). */
-const NUMBER_WORDS: Record<string, string> = { "1": "one", "2": "two", "3": "three", "30": "thirty" };
+const NUMBER_WORDS: Record<string, string> = { "1": "one", "2": "two", "3": "three", "30": "thirty", okay: "ok" };
 const canon = (text: string): string[] =>
   text.toLowerCase().replace(/%/g, " percent").replace(/-/g, " ").split(/\s+/).map(norm).filter((x) => x !== "").map((x) => NUMBER_WORDS[x] ?? x);
 
@@ -147,6 +147,17 @@ describe("talk fixture with whisper tiny.en", { skip: skipReason }, () => {
     assert.equal(next, words.length);
   });
 
+  test("the first word of every script line is present within 0.5 s of the line's start (also after a long pause)", (t) => {
+    if (truth === undefined || first === undefined) return t.skip("talk fixture could not be generated (node scripts/make-fixtures.mjs --talk)");
+    const missing: string[] = [];
+    for (const line of truth.lines) {
+      const firstWord = canon(line.text)[0] as string;
+      const near = first.words.filter((w) => w.t0 >= line.t0 - 0.5 && w.t0 <= line.t0 + 0.5).flatMap((w) => canon(w.w));
+      if (!near.includes(firstWord)) missing.push(`scene ${line.scene} "${line.text}": "${firstWord}" not within 0.5 s of ${line.t0}; near: ${near.join(" ")}; all: ${first.words.filter((w) => Math.abs(w.t0 - line.t0) < 1.5).map((w) => `${w.w}@${w.t0}`).join(" ")}`);
+    }
+    assert.deepEqual(missing, []);
+  });
+
   test("progress only goes forward and ends at 1; whisper runs in the scratch folder with short relative file names, short pieces sharing windows", (t) => {
     if (firstSpy === undefined) return t.skip("talk fixture missing");
     const fractions = firstSpy.progress.filter((p) => p.label === "transcribe m1").map((p) => p.fraction);
@@ -165,7 +176,7 @@ describe("talk fixture with whisper tiny.en", { skip: skipReason }, () => {
     const stored = await base.aive.analysis.readLatestAnalysis<Transcript>(tmp, "m1", "transcript", fixtureInfo.fingerprint);
     assert.deepEqual(stored?.data, first);
     assert.deepEqual(stored?.meta.params, { model: MODEL, language: "auto", chunkSeconds: 600, alg: ALGORITHM });
-    assert.equal(ALGORITHM, 3);
+    assert.equal(ALGORITHM, 4);
     assert.match(stored?.meta.producer ?? "", /^vision-transcript@\d+\.\d+\.\d+$/);
   });
 

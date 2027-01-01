@@ -205,7 +205,7 @@ export async function runVerify(args: string[], ctx: PluginContext, usage: strin
   const frameT = (i: number): number => a.timeline.frameTime(Math.min(lastFrame, Math.max(0, i)), fps);
   const second = Math.max(1, Math.round(fps));
   const aspect = aspectOf(project.output.width, project.output.height);
-  const outDir = path.join(a.paths.project(dir).dot, "vision", "verify");
+  const outDir = path.join(a.paths.project(dir).dot, "vision", "_verify");
 
   let mode: "cuts" | "times";
   let rows: Moment[][] = []; // cuts: one row of 4 per cut; times: one moment per row

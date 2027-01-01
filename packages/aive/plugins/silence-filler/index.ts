@@ -60,7 +60,7 @@ const USAGE = [
   "detect lists what would be removed (timeline times, one cut per line), the total, and which tracks change; cut removes it as one version.",
   "Use the same options for detect and cut (especially --pad, --keep and --tracks) so the totals match.",
   "Pauses: audio below --noise dB (default -35) for at least --min seconds (default 0.7); --pad seconds of each pause stay on both sides (default 0.15).",
-  "--fillers also removes filler words of the transcript's language (English: um, uh, uhm, erm, hmm; German: äh, ähm, öhm, hm; override with the setting plugins.silence-filler.fillers). It only finds what the transcript contains: `aive transcript` first.",
+  "--fillers also removes filler words of the transcript's language (English: um, uh, uhm, erm, hmm, ah; German: äh, ähm, öhm, hm; override with the setting plugins.silence-filler.fillers). It only finds what the transcript contains: `aive transcript` first.",
   "--keep a-b,c-d: timeline ranges that are never cut (pauses are shortened around them, filler words touching them stay).",
   "--tracks: the tracks that are cut and rippled, and whose media are searched. Default: the media on video tracks are searched (audio-only projects: those on audio tracks); cut and rippled are every video track, audio tracks that hold the cut media, and graphics tracks (their items shift); other audio tracks (e.g. music) stay as they are.",
   "Defaults come from the plugin settings (`aive settings list`).",
@@ -158,6 +158,8 @@ interface Analysis {
   noTranscript: string[];
   /** Media whose transcript language has no built-in filler list and no override. */
   noFillerList: { media: string; language: string }[];
+  /** Filler words in the transcripts of the media on the timeline, wherever they are (also outside the edit). */
+  fillersInSource: number;
   /** Pauses found (of at least --min), before padding and muting. */
   silencesFound: number;
   /** Cuts changed or dropped by --keep. */
@@ -183,6 +185,7 @@ async function analyse(ctx: PluginContext, project: Project, dir: string, opts: 
   const noTranscript: string[] = [];
   const noFillerList: { media: string; language: string }[] = [];
   let silencesFound = 0;
+  let fillersInSource = 0;
   for (const id of sourceMedia(project, opts.tracks)) {
     const ref = project.media[id];
     const info: MediaInfo | undefined = ref?.info;
@@ -197,6 +200,7 @@ async function analyse(ctx: PluginContext, project: Project, dir: string, opts: 
         mediaId: id,
         kind: "silence",
         ranges: found.map((s) => ({ ...s, ...(transcript === null ? {} : { text: wordsAround(transcript, s.t0, s.t1) }) })),
+        ...(transcript === null ? {} : { words: transcript.words }),
       });
     }
     if (opts.fillers) {
@@ -206,12 +210,16 @@ async function analyse(ctx: PluginContext, project: Project, dir: string, opts: 
       }
       const { words, source } = fillerWordsFor(transcript.language, override);
       if (source === "none") noFillerList.push({ media: id, language: transcript.language });
-      else perMedia.push({ mediaId: id, kind: "filler", ranges: findFillers(transcript, words).map((f) => ({ t0: f.t0, t1: f.t1, text: `"${f.text}"`, words: f.words, bounds: f.bounds })) });
+      else {
+        const found = findFillers(transcript, words);
+        fillersInSource += found.reduce((n, f) => n + f.words, 0);
+        perMedia.push({ mediaId: id, kind: "filler", ranges: found.map((f) => ({ t0: f.t0, t1: f.t1, text: `"${f.text}"`, words: f.words, bounds: f.bounds })) });
+      }
     }
   }
   const planned = planTimelineCuts(ctx, project, perMedia, { pad: opts.pad, minSilence: opts.minSilence, fillerPad });
   const kept = applyKeep(planned.cuts, opts.keep, project.output.fps);
-  return { cuts: kept.cuts, skipped: planned.skipped, noTranscript, noFillerList, silencesFound, keptAffected: kept.affected };
+  return { cuts: kept.cuts, skipped: planned.skipped, noTranscript, noFillerList, fillersInSource, silencesFound, keptAffected: kept.affected };
 }
 
 /** How the edit changes each track, for the user to read before cutting. */
@@ -335,6 +343,8 @@ function notes(opts: Options, plan: Plan): { head: string[]; tail: string[] } {
     const what = [pauses > 0 ? plural(pauses, "pause", "pauses") : "", words > 0 ? plural(words, "filler word", "filler words") : ""].filter((x) => x !== "").join(" and ");
     tail.push(`Skipped ${what} in muted clips ${clipIds([...new Set(plan.skipped.flatMap((s) => s.clips))])} (muted or volume 0: no sound there to tighten).`);
   }
+  const outside = opts.fillers && plan.cuts.length > 0 ? fillersOutsideEdit(plan) : null;
+  if (outside !== null) tail.push(`Filler words: ${outside}.`);
   if (plan.keptAffected > 0) tail.push(`--keep protected ${plural(plan.keptAffected, "cut", "cuts")} (shortened, split or skipped).`);
   if (opts.silences && plan.silencesFound > 0 && !plan.cuts.some((c) => c.kind === "silence") && opts.pad >= opts.minSilence / 2) {
     tail.push(`Note: --pad ${opts.pad} keeps ${secs(opts.pad * 2)} of every pause, at least half of --min ${opts.minSilence} s, so the pauses found are too short to cut. Lower --pad or raise --min.`);
@@ -342,11 +352,17 @@ function notes(opts: Options, plan: Plan): { head: string[]; tail: string[] } {
   return { head, tail };
 }
 
+/** "none in the edit (N in the source, not in the edit)" when filler words exist but none is on the timeline (or all are kept), else null. */
+function fillersOutsideEdit(plan: Plan): string | null {
+  const inEdit = plan.cuts.reduce((n, c) => n + (c.words ?? 0), 0) + plan.skipped.reduce((n, s) => n + (s.words ?? 0), 0);
+  return plan.fillersInSource > 0 && inEdit === 0 && plan.keptAffected === 0 ? `none in the edit (${plan.fillersInSource} in the source, not in the edit)` : null;
+}
+
 /** Why nothing is cut, in a few words. */
 function nothingBecause(opts: Options, plan: Plan): string {
   const why: string[] = [];
   if (opts.silences) why.push(plan.silencesFound === 0 ? `no pause of ${opts.minSilence} s or more below ${opts.noiseDb} dB` : `none of the ${plan.silencesFound} pauses is left to cut`);
-  if (opts.fillers && plan.noTranscript.length === 0 && plan.noFillerList.length === 0) why.push("no filler words in the transcript");
+  if (opts.fillers && plan.noTranscript.length === 0 && plan.noFillerList.length === 0) why.push(fillersOutsideEdit(plan) ?? "no filler words in the transcript");
   if (why.length === 0) why.push("there is nothing to look at (see the note above)");
   return why.join(", and ");
 }

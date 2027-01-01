@@ -35,6 +35,24 @@ describe("word helpers (pure)", () => {
     assert.deepEqual(tokens("  ...  "), []);
   });
 
+  test("numbers are compared canonically: digits 0-100 and their words, % and percent", () => {
+    assert.deepEqual(tokens("thirty percent"), tokens("30%"));
+    assert.deepEqual(tokens("30 %"), ["30", "percent"]);
+    assert.deepEqual(tokens("one second"), tokens("1 second"));
+    assert.deepEqual(tokens("Twenty-one items"), ["21", "items"]);
+    assert.deepEqual(tokens("one hundred and five"), ["100", "and", "5"]);
+    assert.deepEqual(tokens("zero, ten and ninety nine"), ["0", "10", "and", "99"]);
+    assert.deepEqual(tokens("in 2024 and 101"), ["in", "2024", "and", "101"], "other numbers stay as written");
+    // in a transcript: words map back to the word index, merged numbers span both words
+    const words = [w("Revenue", 0), w("is", 1), w("up", 2), w("30%", 3), w("for", 4), w("twenty", 5), w("one", 6), w("days.", 7)];
+    const toks = transcriptTokens(words);
+    assert.deepEqual(findPhrase(toks, tokens("thirty percent")), [{ first: 3, last: 3 }]);
+    assert.deepEqual(findPhrase(toks, tokens("up 30 percent")), [{ first: 2, last: 3 }]);
+    assert.deepEqual(findPhrase(toks, tokens("21 days")), [{ first: 5, last: 7 }]);
+    assert.deepEqual(findPhrase(transcriptTokens([w("1", 0), w("second.", 1)]), tokens("one second")), [{ first: 0, last: 1 }]);
+    assert.deepEqual(findPhrase(toks, tokens("one days")), [], "twenty one is not one");
+  });
+
   test("findPhrase matches word sequences across punctuation and reports the word run", () => {
     const toks = transcriptTokens(transcript.words);
     assert.deepEqual(findPhrase(toks, tokens("One second")), [{ first: 3, last: 4 }]);
@@ -46,7 +64,7 @@ describe("word helpers (pure)", () => {
   test("closestRun finds the nearest phrase of the same length, or nothing when far", () => {
     const toks = transcriptTokens(transcript.words);
     const closest = base.aive.suggest.closest;
-    assert.deepEqual(closestRun(toks, tokens("one secend"), closest), { first: 3, last: 4, text: "one second" });
+    assert.deepEqual(closestRun(toks, tokens("one secend"), closest), { first: 3, last: 4, text: "1 second" });
     assert.equal(closestRun(toks, tokens("zzzz qqqq"), closest), undefined);
   });
 
@@ -156,6 +174,16 @@ describe("aive transcript", { skip }, () => {
     const human2 = await cli("transcript", "search", "one second", "--timeline");
     assert.match(human2.stdout, /^1 hit for "one second" \(in the edit, TIMELINE time; source time after it\)\n1\. timeline 0:0[5-9]\.\d\d–0:0[7-9]\.\d\d \(clip c1\) · m1 source 1:1\d\.\d\d–1:1\d\.\d\d · "one second/);
     assert.equal(d.timeSpace, "source");
+  });
+
+  test("search: numbers match however they are written (1 second / one second, thirty percent / 30%)", async () => {
+    const words = await json<SearchData>("transcript", "search", "one second");
+    assert.ok(words.total >= 1);
+    for (const q of ["1 second", "1, second"]) assert.deepEqual((await json<SearchData>("transcript", "search", q)).hits.map((h) => h.source), words.hits.map((h) => h.source), q);
+    const pct = await json<SearchData>("transcript", "search", "thirty percent");
+    assert.ok(pct.total >= 1, "the voice said thirty percent, whisper wrote 30% (or the other way round)");
+    assert.deepEqual((await json<SearchData>("transcript", "search", "30%")).hits.map((h) => h.source), pct.hits.map((h) => h.source));
+    assert.ok(pct.hits[0]!.source[0] > 36 && pct.hits[0]!.source[1] < 40, `source ${pct.hits[0]!.source}`);
   });
 
   test("search: when the moment is cut out there is no timeline range, and --timeline keeps only what is in the edit", async () => {

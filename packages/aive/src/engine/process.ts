@@ -159,7 +159,7 @@ export function runProcess(bin: string, args: string[], opts: RunProcessOptions 
       cleanup();
       if (err.code === "ENOENT") {
         reject(new AiveError("TOOL_NOT_FOUND", `${name} was not found (tried "${bin}").`,
-          `Run scripts/dev-setup.sh (development) or \`aive doctor\` to install it, or set AIVE_${name.toUpperCase().replace(/-/g, "_")} to its full path.`, { tool: name, bin }));
+          `Install it with scripts/dev-setup.sh (development; \`aive doctor\` checks what is missing), or set AIVE_${name.toUpperCase().replace(/-/g, "_")} to its full path.`, { tool: name, bin }));
       } else reject(err);
     });
     child.on("close", (code, sig) => {

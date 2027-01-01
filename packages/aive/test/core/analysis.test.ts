@@ -70,7 +70,7 @@ describe("analysis store", () => {
 
   test("bad media ids and kinds are rejected with an AiveError", async () => {
     const bad = (code: string) => (e: unknown): boolean => e instanceof AiveError && e.code === code && e.hint.length > 0;
-    for (const id of ["../x", "a/b", "", "1m", "m 1", "con", "NUL", "com1", "Lpt9"]) assert.throws(() => analysisDir(dir, id), bad("ANALYSIS_BAD_ID"), id);
+    for (const id of ["../x", "a/b", "", "1m", "m 1", "con", "NUL", "com1", "Lpt9", "_verify"]) assert.throws(() => analysisDir(dir, id), bad("ANALYSIS_BAD_ID"), id);
     for (const kind of ["../x", "Transcript", "a.b", "", "a_b", "con", "aux", "prn", "com9", "lpt1"]) {
       await assert.rejects(writeAnalysis(dir, "m1", kind, 1, meta), bad("ANALYSIS_BAD_KIND"), kind);
       await assert.rejects(readAnalysis(dir, "m1", kind, meta), bad("ANALYSIS_BAD_KIND"), kind);

@@ -83,7 +83,7 @@ export const CORE_SETTINGS: readonly SettingDef[] = [
   { key: "transcript.language", type: "string", default: "auto",
     explain: "Spoken language: auto lets the model detect it, or give a language code like en, de, fr, es." },
   { key: "transcript.gpu", type: "boolean", default: false,
-    explain: "Use the graphics chip for speech recognition (Mac: Metal). About twice as fast with the same words; the Mac then keeps a shader cache in its own system cache folder, outside aive's folder. Off keeps everything inside aive." },
+    explain: "Use the graphics chip for speech recognition (Mac: Metal). About 3–4 times as fast with the same words; the Mac then keeps a shader cache in its own system cache folder, outside aive's folder. Off keeps everything inside aive." },
   { key: "transcript.chunkSeconds", type: "number", default: 600, min: 60, max: 3600, integer: true,
     explain: "Long recordings are transcribed in pieces of this length so an interruption loses little work." },
   { key: "workflow.roughCutFirst", type: "boolean", default: true,

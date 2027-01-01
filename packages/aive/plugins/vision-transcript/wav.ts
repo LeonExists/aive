@@ -233,6 +233,47 @@ export function relocateToSound(t0: number, _t1: number, silent: Uint8Array, aft
   return null;
 }
 
+/** Farthest (seconds) a word's start is pulled back to the start of the sound it stands on. */
+const PULL_BACK_SECONDS = 1;
+
+/**
+ * Whisper sometimes starts the first word after a pause late (up to about a second). When the sound that holds `t0`
+ * began within {@link PULL_BACK_SECONDS} before it, after a silence, and after `after` (the end of the words placed so far),
+ * nobody claims that stretch, so the word starts at the beginning of the sound. Otherwise `t0` is returned unchanged.
+ */
+export function pullBackToSound(t0: number, silent: Uint8Array, after: number): number {
+  const a = Math.floor(t0 / FRAME_SECONDS);
+  if (a <= 0 || a >= silent.length || silent[a] === 1) return t0;
+  const floor = Math.max(1, Math.ceil(after / FRAME_SECONDS));
+  const limit = Math.max(floor, a - Math.round(PULL_BACK_SECONDS / FRAME_SECONDS));
+  let i = a;
+  while (i > limit && silent[i - 1] === 0) i--;
+  const start = i * FRAME_SECONDS;
+  return i < a && i >= floor && silent[i - 1] === 1 && a - i >= 15 ? Math.max(0, Math.min(t0, start - 0.02)) : t0;
+}
+
+/** How far ahead (seconds) of a silent word's end the start of sound may be for the word to be moved onto it. */
+const FORWARD_SECONDS = 0.5;
+/** Longest stretch (seconds) a word moved forward takes. */
+const FORWARD_TAKE_SECONDS = 0.2;
+
+/**
+ * For a confident word {@link snapToSound} found wholly in silence with no free sound before it: whisper often puts the
+ * first word of a piece a little early (the piece starts with a silent pad). Moves it onto the first sound that starts
+ * within {@link FORWARD_SECONDS} after the word, taking at most {@link FORWARD_TAKE_SECONDS} of it. Null when there is none.
+ */
+export function relocateForward(t1: number, silent: Uint8Array): { t0: number; t1: number } | null {
+  const from = Math.max(0, Math.floor(t1 / FRAME_SECONDS));
+  const to = Math.min(silent.length, from + Math.round(FORWARD_SECONDS / FRAME_SECONDS));
+  for (let i = from; i < to; i++) {
+    if (silent[i] === 1) continue;
+    let end = i;
+    while (end < silent.length && silent[end] === 0 && end - i < Math.round(FORWARD_TAKE_SECONDS / FRAME_SECONDS)) end++;
+    return { t0: i * FRAME_SECONDS, t1: end * FRAME_SECONDS };
+  }
+  return null;
+}
+
 /** A pause at least this long (seconds) around a word makes a confident word without sound to stand on a false one. */
 const LONG_SILENCE_SECONDS = 1;
 
@@ -257,7 +298,7 @@ export interface RawWord {
 /**
  * Places whisper's words (in run order) on the sound of the chunk: tightens them ({@link snapToSound}); a word wholly in
  * silence is dropped when its confidence is low, else moved onto free sound before it (after the end of the words placed
- * so far); when there is no such sound it is dropped too if the pause around it lasts at least a second (a word claimed
+ * so far, else, in a long pause, onto sound that starts just after it, see {@link relocateForward}); when there is no such sound it is dropped too if the pause around it lasts at least a second (a word claimed
  * in the middle of a long pause, e.g. "finding." at 135.77 in a 3 s pause, has no sound to stand on) and else kept as it was.
  * Other words may overlap the previous one a little (whisper's times are rough); merging the chunks trims those.
  * `changed` counts words dropped or moved because of silence, so the caller can tell a bad silence map from a good one.
@@ -272,14 +313,15 @@ export function placeWords(raw: RawWord[], silent: Uint8Array): { words: RawWord
     if (fit === null) {
       changed++;
       if (r.p < SILENT_WORD_P) continue;
-      const moved = relocateToSound(r.t0, r.t1, silent, prevEnd);
+      const moved = relocateToSound(r.t0, r.t1, silent, prevEnd) ?? (silenceAround(r.t0, r.t1, silent) >= LONG_SILENCE_SECONDS ? relocateForward(r.t1, silent) : null);
       // A confident word in a long pause with no free sound near: whisper's time would be a lie, drop it. In a short
       // gap its time is only a little off (whisper's times are rough), so it stays where whisper put it.
       if (moved === null && silenceAround(r.t0, r.t1, silent) >= LONG_SILENCE_SECONDS) continue;
       fit = moved ?? { t0: r.t0, t1: r.t1 };
       if (fit.t0 < prevEnd) continue; // would sit on words already placed
-    } else if (fit.t0 < prevStart) {
-      fit = { t0: prevStart, t1: Math.max(fit.t1, prevStart) }; // keep the order
+    } else {
+      fit = { t0: pullBackToSound(fit.t0, silent, prevEnd), t1: fit.t1 };
+      if (fit.t0 < prevStart) fit = { t0: prevStart, t1: Math.max(fit.t1, prevStart) }; // keep the order
     }
     words.push({ ...r, t0: fit.t0, t1: fit.t1 });
     prevStart = fit.t0;

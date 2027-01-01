@@ -370,6 +370,24 @@ describe("filler words by transcript language", { skip }, () => {
     assert.deepEqual(data.cuts.map((c) => c.text), ['"um"']);
   });
 
+  test("fillers that are only outside the edit are reported as such, not as missing", async () => {
+    await editProject((pr) => {
+      pr.tracks[0] = { id: "v1", kind: "video", clips: [{ id: "c1", media: "m1", in: 66, out: 70, at: 0 }] };
+    });
+    await writeWords("en", [["so", 10, 10.2], ["ah", 10.3, 10.5], ["um", 11, 11.2], ["well", 12, 12.3]]);
+    const { data, text } = await run("detect", "--only", "fillers");
+    assert.equal(data.count, 0);
+    assert.match(text, /Nothing to cut: none in the edit \(2 in the source, not in the edit\)/);
+    assert.doesNotMatch(text, /no filler words in the transcript/);
+    await writeWords("en", [["so", 10, 10.2]]);
+    assert.match((await run("detect", "--only", "fillers")).text, /no filler words in the transcript/);
+  });
+
+  test("English 'ah' is a filler", async () => {
+    await writeWords("en", [["oh", 10, 10.2], ["ah", 10.5, 10.7], ["well", 11, 11.3]]);
+    assert.deepEqual((await run("detect", "--only", "fillers")).data.cuts.map((c) => c.text), ['"ah"']);
+  });
+
   test("a language without a built-in list says so; a setting overrides the list", async () => {
     await writeWords("fr", [["euh", 10, 10.3], ["bon", 11, 11.3]]);
     const none = await run("detect", "--only", "fillers");

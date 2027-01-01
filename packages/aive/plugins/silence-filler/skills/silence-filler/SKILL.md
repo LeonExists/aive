@@ -58,7 +58,7 @@ Defaults are plugin settings (`aive settings list`, keys `plugins.silence-filler
 
 `--fillers` reads the transcript (`aive transcript` or `aive vision index`; without one, `detect` says so and lists pauses only). It removes only what the transcript contains: Whisper often leaves "um" and "uh" out of its text, so some fillers in the audio will not be found; say so to the user instead of promising all of them are gone.
 
-The word list depends on the transcript language: English `um, uh, uhm, erm, hmm`; German `äh, ähm, öhm, hm`. Other languages have no list: set `plugins.silence-filler.fillers` to the words to remove (it replaces the built-in list). "er" and "mm" are never removed by default (real words). A cut never reaches into the neighbouring words.
+The word list depends on the transcript language: English `um, uh, uhm, erm, hmm, ah`; German `äh, ähm, öhm, hm`. Other languages have no list: set `plugins.silence-filler.fillers` to the words to remove (it replaces the built-in list). "er" and "mm" are never removed by default (real words). A cut never reaches into the neighbouring words.
 
 ## Gotchas
 

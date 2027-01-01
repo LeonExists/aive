@@ -5,10 +5,10 @@
  */
 import type { CommandResult, PluginContext } from "../../src/core/plugin-api.ts";
 import type { ResolvedClip } from "../../src/core/timeline.ts";
-import { ceilMs, clock2, exactTime, floorMs, findMedia, mediaEntries, ms, numberOption, oneLine, openEdit, parse, plural, range2, textTokens, usageError } from "./common.ts";
+import { clock2, exactTime, findMedia, mediaEntries, ms, numberOption, oneLine, openEdit, parse, plural, range2, textTokens, usageError } from "./common.ts";
 import { loadIndex, type StoredIndex } from "./indexer.ts";
 import { attachDescriptions, bestShot, clock, thousands } from "./timeline.ts";
-import { clipMap, clipsInOrder, locate, saidInClip, sentences, timelineSpots, tokens, transcriptTokens, type Located } from "./words.ts";
+import { clipMap, clipsInOrder, contentWords, locate, saidInClip, sentences, timelineSpots, tokens, transcriptTokens, type Located } from "./words.ts";
 
 // ---------------------------------------------------------------------------
 // aive vision find
@@ -39,6 +39,8 @@ export interface Candidate {
 interface Ranked extends Candidate {
   exact: boolean;
   contiguous: boolean;
+  /** How many of the query's words this place has. */
+  hits: number;
   density: number;
 }
 
@@ -48,13 +50,17 @@ export async function runFind(args: string[], ctx: PluginContext, usage: string)
   const { values, positionals } = parse(a, args, { media: { type: "string" }, limit: { type: "string" } }, usage);
   if (positionals.length === 0) throw usageError(a, '`aive vision find` needs what to look for, e.g. `aive vision find "phone"`.', usage);
   const text = positionals.join(" ");
-  const query = tokens(text);
-  if (query.length === 0) throw usageError(a, `"${text}" has no words to search for.`, usage);
+  const all = tokens(text);
+  if (all.length === 0) throw usageError(a, `"${text}" has no words to search for.`, usage);
+  const query = contentWords(all); // "the part where I look at my phone" -> look, phone
+  const minMatched = Math.max(1, Math.ceil(query.length / 2)); // a place needs at least half of the words; more matched words rank first
   const limit = numberOption(a, "limit", values.limit, usage, { min: 1, integer: true }) ?? 8;
   const { dir, project } = await openEdit(ctx, false);
   const wanted = typeof values.media === "string" ? findMedia(a, project, values.media) : undefined;
   const why = text.replace(/"/g, "'");
-  const cutFor = (from: number, to: number): string => `aive cut delete ${exactTime(a, floorMs(from))}-${exactTime(a, ceilMs(to))} --why "remove ${why}"`;
+  // The spots are frame-snapped already; exactTime writes them to the millisecond (what `cut delete` reads), which is
+  // the same frame. No widening: one extra millisecond would shorten the timeline by a frame.
+  const cutFor = (from: number, to: number): string => `aive cut delete ${exactTime(a, from)}-${exactTime(a, to)} --why "remove ${why}"`;
   const found: Ranked[] = [];
   const vocabulary = new Set<string>();
   let describedShots = 0;
@@ -72,27 +78,27 @@ export async function runFind(args: string[], ctx: PluginContext, usage: string)
     if (idx.transcript !== null) withTranscript++;
     const add = (c: Omit<Candidate, "timeline" | "clips" | "cuts" | "loose">, m: Located, keep: (rc: ResolvedClip) => boolean): void => {
       const spots = timelineSpots(a, project, id, c.source[0], c.source[1], keep);
-      found.push({ ...c, timeline: spots.map((s) => [s.from, s.to]), clips: spots.map((s) => s.clip), cuts: spots.map((s) => cutFor(s.from, s.to)), loose: !m.exact, exact: m.exact, contiguous: m.contiguous, density: m.density });
+      found.push({ ...c, timeline: spots.map((s) => [s.from, s.to]), clips: spots.map((s) => s.clip), cuts: spots.map((s) => cutFor(s.from, s.to)), loose: !m.exact, exact: m.exact, contiguous: m.contiguous, hits: m.matched, density: m.density });
     };
     for (const d of idx.descriptions) {
       const words = tokens(d.text);
       for (const w of words) vocabulary.add(w);
-      const m = locate(query, words.map((t, i) => ({ text: t, word: i })));
+      const m = locate(query, words.map((t, i) => ({ text: t, word: i })), minMatched);
       if (m === null) continue;
       const shot = bestShot(shots, d.t0, d.t1);
       add({ kind: "picture", media: id, source: [d.t0, d.t1], ...(shot === undefined ? {} : { shot }), text: oneLine(d.text) }, m, (rc) => rc.kind === "video" && !rc.hidden);
     }
     const words = idx.transcript?.words ?? [];
     for (const sen of sentences(words)) {
-      const toks = transcriptTokens(words.slice(sen.first, sen.last + 1)).map((t) => ({ text: t.text, word: t.word + sen.first }));
+      const toks = transcriptTokens(words.slice(sen.first, sen.last + 1), sen.first);
       for (const t of toks) vocabulary.add(t.text);
-      const m = locate(query, toks);
+      const m = locate(query, toks, minMatched);
       if (m === null) continue;
       const shot = bestShot(shots, sen.t0, sen.t1);
       add({ kind: "speech", media: id, source: [sen.t0, sen.t1], matched: [words[m.first]!.t0, words[m.last]!.t1], ...(shot === undefined ? {} : { shot }), text: oneLine(sen.text) }, m, (rc) => !rc.muted);
     }
   }
-  found.sort((x, y) => Number(y.exact) - Number(x.exact) || Number(y.contiguous) - Number(x.contiguous) || Number(y.kind === "picture") - Number(x.kind === "picture") || y.density - x.density || x.source[0] - y.source[0]);
+  found.sort((x, y) => y.hits - x.hits || Number(y.exact) - Number(x.exact) || Number(y.contiguous) - Number(x.contiguous) || Number(y.kind === "picture") - Number(x.kind === "picture") || y.density - x.density || x.source[0] - y.source[0]);
   const shown = found.slice(0, limit);
 
   const notes: string[] = [];
@@ -111,10 +117,10 @@ export async function runFind(args: string[], ctx: PluginContext, usage: string)
   if (notIndexed.length > 0) notes.push(`Not indexed yet: ${notIndexed.join(", ")} (\`aive vision index ${notIndexed[0]}\`).`);
 
   const lines: string[] = [];
-  if (found.length === 0) lines.push(`Nothing found for "${text}" (descriptions and transcript; all words must appear).`);
+  if (found.length === 0) lines.push(`Nothing found for "${text}" (descriptions and transcript; at least ${minMatched} of: ${query.join(", ")}).`);
   else lines.push(`${plural(found.length, "candidate")} for "${text}"${found.length > shown.length ? `, showing ${shown.length}` : ""}. Source time = the media file's clock; timeline time = the current edit.`);
   shown.forEach((c, i) => {
-    const what = `${c.kind}${c.shot === undefined ? "" : ` · shot #${c.shot}`}${c.loose ? " · similar word" : ""}`;
+    const what = `${c.kind}${c.shot === undefined ? "" : ` · shot #${c.shot}`}${c.loose ? " · similar word" : ""}${c.hits < query.length ? ` · ${c.hits} of ${query.length} words` : ""}`;
     lines.push(`${i + 1}. ${what} · ${c.media} · source ${exactTime(a, c.source[0])}–${exactTime(a, c.source[1])} · "${c.text}"`);
     if (c.timeline.length === 0) {
       lines.push("   not in the current edit (cut out or never placed): nothing to cut");
@@ -128,6 +134,7 @@ export async function runFind(args: string[], ctx: PluginContext, usage: string)
   return {
     data: {
       query: text,
+      queryWords: query,
       timeSpaces: { source: "media file clock", timeline: "current edit" },
       candidates: shown.map((c) => ({
         kind: c.kind,
@@ -140,6 +147,7 @@ export async function runFind(args: string[], ctx: PluginContext, usage: string)
         cuts: c.cuts,
         ...(c.shot === undefined ? {} : { shot: c.shot }),
         loose: c.loose,
+        matchedWords: c.hits,
         text: c.text,
       })),
       total: found.length,

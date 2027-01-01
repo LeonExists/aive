@@ -29,7 +29,7 @@ import { fingerprint } from "../engine/fingerprint.ts";
 import { resolveBinaries, runFfmpeg, runFfprobeJson } from "../engine/ffmpeg.ts";
 import { probe } from "../engine/probe.ts";
 import { runProcess } from "../engine/process.ts";
-import { resolveTool } from "../engine/tools.ts";
+import { resolveTool, whisperModelPath } from "../engine/tools.ts";
 import { NAME_RE } from "./manifest.ts";
 
 /** What {@link createSdk} needs from the host and the CLI. */
@@ -99,6 +99,7 @@ export function createSdk(opts: SdkOptions): AiveSdk {
     fs: { writeAtomic: writeFileAtomic },
     process: { run: runProcess },
     tool: resolveTool,
+    whisperModelPath,
     frames: { renderTimeline: renderFrames, renderSource: renderSourceFrames, renderTimelineImages: renderFrameImages, renderSourceImages: renderSourceFrameImages, sampleRange, contactSheets: renderContactSheets, encodePng: encodePngAsync, decodePng },
     analysis: { readAnalysis, readLatestAnalysis, writeAnalysis, deleteAnalysis, analysisDir, analysisStatus },
   });

@@ -175,10 +175,11 @@ describe("cli flow", () => {
   });
 
   it("doctor --json reports ok", async () => {
+    assert.equal((await cli(["settings", "set", "transcript.enabled", "false"])).code, 0); // no whisper model in this sandbox (test/cli/doctor-whisper.test.ts covers those checks)
     const r = await cli(["doctor", "--json"]);
     assert.equal(r.code, 0, r.stdout);
     const { checks } = jsonData(r) as { checks: { name: string; ok: boolean }[] };
-    assert.deepEqual(checks.map((c) => c.name), ["node", "ffmpeg", "ffprobe", "encoders", "AIVE_HOME", "plugins", "project"]);
+    assert.deepEqual(checks.map((c) => c.name), ["node", "ffmpeg", "ffprobe", "encoders", "AIVE_HOME", "plugins", "transcript", "project"]);
     assert.ok(checks.every((c) => c.ok));
   });
 

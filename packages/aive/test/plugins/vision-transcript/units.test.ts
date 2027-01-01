@@ -180,6 +180,32 @@ test("placeWords: a hallucinated word in silence cannot steal the sound of real 
   assert.deepEqual(overlap.words.map((w) => [w.w, w.t0, w.t1]), [["A", 0.5, 1.0], ["B", 0.9, 1.5], ["C", 0.9, 1.6]]);
 });
 
+test("placeWords: a confident first word that whisper put a little before the sound (after a long pause) is moved onto the start of the sound, not dropped", () => {
+  // a long pause, then sound 3.0-5.0 s ("As you can see"): whisper says "As" at 2.7-2.86, 0.3 s early
+  const silent = silentFrames(levelsOf([[3, false], [2, true]]), -55);
+  const placed = placeWords([raw("As", 2.7, 2.86, 0.62), raw("you", 3.01, 3.11, 0.99), raw("can", 3.11, 3.36, 0.99)], silent);
+  assert.deepEqual(placed.words.map((w) => w.w), ["As", "you", "can"]);
+  const as = placed.words[0] as RawWord;
+  assert.ok(as.t0 >= 2.98 && as.t1 <= 3.2, `"As" sits on the start of the sound: ${JSON.stringify(as)}`);
+  // no sound within half a second, or not confident: still dropped
+  const far = silentFrames(levelsOf([[4, false], [1, true]]), -55);
+  assert.deepEqual(placeWords([raw("As", 2.7, 2.86, 0.9)], far).words, []);
+  assert.deepEqual(placeWords([raw("As", 2.7, 2.86, 0.3), raw("x", 3.01, 3.11, 0.99)], silent).words.map((w) => w.w), ["x"]);
+});
+
+test("placeWords: a word that whisper starts late, after a pause, is pulled back to the start of the sound that no other word claims", () => {
+  // sound 0-1 ("A"), pause 1-1.6, sound 1.6-3.0 ("B c"): whisper starts B at 2.2, 0.6 s late
+  const silent = silentFrames(levelsOf([[1, true], [0.6, false], [1.4, true]]), -55);
+  const placed = placeWords([raw("A", 0.2, 0.9, 0.9), raw("B", 2.2, 2.4, 0.9), raw("c", 2.4, 2.9, 0.9)], silent);
+  const t0 = placed.words.map((w) => Number(w.t0.toFixed(2)));
+  assert.ok(Math.abs(t0[1] as number - 1.6) < 0.03, `B starts with the sound: ${t0.join(",")}`);
+  assert.equal(t0[2], 2.4, "a word in the middle of the sound stays where whisper put it");
+  assert.equal(t0[0], 0.2);
+  // a word deep in a long unbroken sound is not pulled anywhere
+  const long = silentFrames(levelsOf([[0.5, false], [6, true]]), -55);
+  assert.equal(placeWords([raw("X", 4, 4.3, 0.9)], long).words[0]?.t0, 4);
+});
+
 test("windows: short pieces are packed into windows of up to 12 s with a 0.5 s gap, and words map back to the piece holding their midpoint", () => {
   const ranges = [{ t0: 1, t1: 6 }, { t0: 10, t1: 15 }, { t0: 20, t1: 25 }, { t0: 30, t1: 50 }];
   const windows = buildWindows(ranges);

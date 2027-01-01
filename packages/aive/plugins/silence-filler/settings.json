@@ -27,7 +27,7 @@
     "key": "fillers",
     "type": "string[]",
     "default": [],
-    "explain": "Words removed by --fillers. Empty = the built-in list for the transcript's language (English: um, uh, uhm, erm, hmm; German: äh, ähm, öhm, hm); set your own to override it"
+    "explain": "Words removed by --fillers. Empty = the built-in list for the transcript's language (English: um, uh, uhm, erm, hmm, ah; German: äh, ähm, öhm, hm); set your own to override it"
   },
   {
     "key": "fillerPad",

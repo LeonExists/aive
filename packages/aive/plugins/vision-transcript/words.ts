@@ -11,20 +11,60 @@ import type { Project, Transcript, TranscriptWord } from "../../src/core/types.t
 // ---------------------------------------------------------------------------
 // normalised words
 
-/** The normalised pieces of a text: lower case, apostrophes dropped, everything that is not a letter or digit a separator. */
-export function tokens(text: string): string[] {
-  return text.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter((t) => t !== "");
-}
+const ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+/** English number words 0-19 and the tens, by word. */
+const NUMBER_WORDS = new Map<string, number>([...ONES.map((w, n): [string, number] => [w, n]), ...TENS.flatMap((w, i): [string, number][] => (w === "" ? [] : [[w, i * 10]]))]);
 
 /** A normalised piece and the index of the transcript word it came from. */
 export interface Token {
   text: string;
   word: number;
+  /** When the piece spans several words ("twenty one" = "21"), the index of the last of them. */
+  last?: number;
 }
 
-/** The normalised pieces of every word of a transcript, each pointing back to its word. */
-export function transcriptTokens(words: readonly TranscriptWord[]): Token[] {
-  return words.flatMap((w, word) => tokens(w.w).map((text) => ({ text, word })));
+/**
+ * Writes numbers one way so "thirty percent" and "30%" (or "one second" and "1 second") match: the English words for
+ * 0-100 become digits ("twenty one" and "twenty-one" -> "21", "one hundred" -> "100"); digits stay as they are.
+ */
+function canonicalNumbers(toks: readonly Token[]): Token[] {
+  const out: Token[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    const n = NUMBER_WORDS.get(t.text);
+    if (n === undefined) {
+      const prev = out.at(-1);
+      if (t.text === "hundred" && prev !== undefined && prev.text === "1") out[out.length - 1] = { text: "100", word: prev.word, last: t.last ?? t.word };
+      else out.push(t);
+      continue;
+    }
+    const next = toks[i + 1];
+    const ones = next === undefined ? undefined : NUMBER_WORDS.get(next.text);
+    if (n >= 20 && ones !== undefined && ones >= 1 && ones <= 9) {
+      out.push({ text: String(n + ones), word: t.word, last: next!.last ?? next!.word });
+      i++;
+    } else out.push({ text: String(n), word: t.word, ...(t.last === undefined ? {} : { last: t.last }) });
+  }
+  return out;
+}
+
+/** The lower-case pieces of a text, apostrophes dropped, `%` as "percent", everything else that is not a letter or digit a separator. */
+function rawPieces(text: string): string[] {
+  return text.toLowerCase().replace(/['’]/g, "").replace(/%/g, " percent ").split(/[^\p{L}\p{N}]+/u).filter((t) => t !== "");
+}
+
+/** The normalised pieces of a text: lower case, apostrophes dropped, punctuation ignored, numbers written as digits, `%` as "percent". */
+export function tokens(text: string): string[] {
+  return canonicalNumbers(rawPieces(text).map((t) => ({ text: t, word: 0 }))).map((t) => t.text);
+}
+
+/**
+ * The normalised pieces of every word of a transcript, each pointing back to its word (`base` is added to the index,
+ * for a slice of a longer list). Numbers spread over several words ("twenty", "one") are merged into one piece.
+ */
+export function transcriptTokens(words: readonly TranscriptWord[], base = 0): Token[] {
+  return canonicalNumbers(words.flatMap((w, word) => rawPieces(w.w).map((text) => ({ text, word: word + base }))));
 }
 
 /** A run of transcript words (indices, both included). */
@@ -39,7 +79,7 @@ export function findPhrase(toks: readonly Token[], phrase: readonly string[]): W
   if (phrase.length === 0) return out;
   for (let i = 0; i + phrase.length <= toks.length; i++) {
     if (phrase.every((p, k) => toks[i + k]!.text === p)) {
-      out.push({ first: toks[i]!.word, last: toks[i + phrase.length - 1]!.word });
+      out.push({ first: toks[i]!.word, last: toks[i + phrase.length - 1]!.last ?? toks[i + phrase.length - 1]!.word });
       i += phrase.length - 1;
     }
   }
@@ -59,7 +99,7 @@ export function closestRun(toks: readonly Token[], phrase: readonly string[], cl
   const windows = new Map<string, WordRun>();
   for (let i = 0; i + n <= toks.length; i++) {
     const text = toks.slice(i, i + n).map((t) => t.text).join(" ");
-    if (!windows.has(text)) windows.set(text, { first: toks[i]!.word, last: toks[i + n - 1]!.word });
+    if (!windows.has(text)) windows.set(text, { first: toks[i]!.word, last: toks[i + n - 1]!.last ?? toks[i + n - 1]!.word });
   }
   const best = closest(phrase.join(" "), windows.keys());
   return best === undefined ? undefined : { ...windows.get(best)!, text: best };
@@ -213,13 +253,32 @@ export function sentences(words: readonly TranscriptWord[]): Sentence[] {
   return out;
 }
 
+/** Words that carry no meaning in a "find" query written as a sentence (English and German). */
+const STOP_WORDS = new Set([
+  "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "for", "with", "from", "into", "about", "my", "me", "mine", "our", "i", "we", "you", "your",
+  "it", "is", "are", "was", "were", "be", "am", "this", "that", "these", "those", "where", "when", "while", "which", "what", "who", "part", "bit", "moment",
+  "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "ich", "mich", "mir", "mein", "meine", "meinen", "meinem", "meiner",
+  "du", "ist", "sind", "war", "wo", "wenn", "und", "oder", "zu", "zum", "zur", "im", "am", "auf", "bei", "mit", "von", "vom", "fuer", "für", "teil", "stelle",
+]);
+
+/**
+ * The words of a normalised query that say what to look for: stop words ("the part where I look at my phone" ->
+ * look, phone) are dropped. A query that is only stop words is kept whole.
+ */
+export function contentWords(query: readonly string[]): string[] {
+  const kept = query.filter((q) => !STOP_WORDS.has(q));
+  return kept.length > 0 ? kept : [...query];
+}
+
 /** How a query matched a run of tokens. */
 export interface Located {
-  /** Every query word is in the text as a whole word. */
+  /** Every matched query word is in the text as a whole word. */
   exact: boolean;
-  /** The query words also appear together, in order. */
+  /** All query words also appear together, in order. */
   contiguous: boolean;
-  /** Query words / words of the text: higher = more focused. */
+  /** How many of the query's words were found. */
+  matched: number;
+  /** Matched query words / words of the text: higher = more focused. */
   density: number;
   /** Word index range (of the tokens' `word`) spanned by the matched words. */
   first: number;
@@ -230,24 +289,28 @@ export interface Located {
 const looselyMatches = (q: string, t: string): boolean => (q.length >= 3 && t.length > q.length && t.includes(q)) || (t.length >= 4 && q.length > t.length && q.length - t.length <= 2 && q.startsWith(t));
 
 /**
- * Finds the query words in `toks`: each as a whole word, or else loosely (see {@link looselyMatches}); null when one is missing.
- * The span runs from the first to the last matched word.
+ * Finds the query words in `toks`: each as a whole word, or else loosely (see {@link looselyMatches}). Null when fewer
+ * than `minMatched` (default: all) are found. The span runs from the first to the last matched word.
  */
-export function locate(query: readonly string[], toks: readonly Token[]): Located | null {
+export function locate(query: readonly string[], toks: readonly Token[], minMatched: number = query.length): Located | null {
   if (query.length === 0 || toks.length === 0) return null;
   let exact = true;
+  let matched = 0;
   let first = Infinity;
   let last = -Infinity;
   for (const q of query) {
     let at = toks.find((t) => t.text === q);
     if (at === undefined) {
+      const loose = toks.find((t) => looselyMatches(q, t.text));
+      if (loose === undefined) continue;
       exact = false;
-      at = toks.find((t) => looselyMatches(q, t.text));
-      if (at === undefined) return null;
+      at = loose;
     }
+    matched++;
     first = Math.min(first, at.word);
-    last = Math.max(last, at.word);
+    last = Math.max(last, at.last ?? at.word);
   }
-  const run = exact ? findPhrase(toks, query)[0] : undefined;
-  return { exact, contiguous: run !== undefined, density: query.length / toks.length, first: run?.first ?? first, last: run?.last ?? last };
+  if (matched === 0 || matched < minMatched) return null;
+  const run = exact && matched === query.length ? findPhrase(toks, query)[0] : undefined;
+  return { exact, contiguous: run !== undefined, matched, density: matched / toks.length, first: run?.first ?? first, last: run?.last ?? last };
 }

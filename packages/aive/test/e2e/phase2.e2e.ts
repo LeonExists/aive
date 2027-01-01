@@ -269,7 +269,10 @@ describe("Phase 2 acceptance: describe and cut the talk by content", { timeout: 
     const mine = silenceDetect.cuts.filter((c) => c.kind === "silence" && Math.min(c.source[1], pause.t1) - Math.max(c.source[0], pause.t0) > 2);
     assert.equal(mine.length, 1, `exactly one cut covers the scene 5 pause: ${JSON.stringify(silenceDetect.cuts)}`);
     const c = mine[0]!;
-    assert.ok(c.source[0] >= pause.t0 - 0.3 && c.source[1] <= pause.t1 + 0.3, `source ${c.source} stays in the pause ${pause.t0}-${pause.t1}`);
+    // Other TTS voices (Windows) breathe or trail off around the pause, so the detected silence need not lie inside the truth pause: it must cover most of it, with edges within 1 s.
+    const overlap = Math.min(c.source[1], pause.t1) - Math.max(c.source[0], pause.t0);
+    assert.ok(overlap >= 0.75 * (pause.t1 - pause.t0), `source ${c.source} covers at least 75 % of the pause ${pause.t0}-${pause.t1} (overlap ${overlap.toFixed(2)} s)`);
+    assert.ok(Math.abs(c.source[0] - pause.t0) <= 1 && Math.abs(c.source[1] - pause.t1) <= 1, `source ${c.source} has its edges within 1 s of the pause ${pause.t0}-${pause.t1}`);
     // `source` is the detected silence; the cut itself leaves --pad (0.15 s) of it on both sides, and the timeline is 30 s earlier.
     assert.ok(Math.abs(c.t0 - (c.source[0] + 0.15 - state.removedLen)) <= 3 * FRAME, `timeline ${c.t0} vs source ${c.source[0]} + pad - ${state.removedLen}`);
     assert.ok(Math.abs(c.t1 - (c.source[1] - 0.15 - state.removedLen)) <= 3 * FRAME, `timeline ${c.t1} vs source ${c.source[1]} - pad - ${state.removedLen}`);

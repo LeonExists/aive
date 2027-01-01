@@ -2,12 +2,12 @@
 import path from "node:path";
 import { isAiveError } from "../../core/errors.ts";
 import { resolveMediaPath } from "../../core/media-path.ts";
-import { writeProject } from "../../core/project.ts";
-import { formatTime } from "../../core/timeline.ts";
+import { readProject, writeProject } from "../../core/project.ts";
+import { formatTime, resolveClips } from "../../core/timeline.ts";
 import { saveVersion } from "../../core/versions.ts";
 import type { ImportedMedia, ImportStage } from "../../engine/import.ts";
 import type { ImportHookMedia } from "../../core/plugin-api.ts";
-import type { MediaRef } from "../../core/types.ts";
+import type { MediaRef, Project } from "../../core/types.ts";
 import { flag, parseCommandArgs } from "../args.ts";
 import { prepareProject, withAbortOnSignals, type CliContext, type CoreCommand } from "./shared.ts";
 
@@ -43,6 +43,17 @@ function describe(m: ImportedMedia): Record<string, unknown> {
     hasAudio: info?.hasAudio ?? null, videoCodec: info?.videoCodec ?? null,
     normalized: m.ref.normalized ?? null, proxy: m.proxy, proxyPath: m.ref.proxy ?? null,
   };
+}
+
+/**
+ * The hint printed after an import while the timeline has no clips (importing only adds media to the pool): the
+ * `aive cut rough` call that places the first imported file, or null when something is on the timeline already.
+ */
+export function emptyTimelineHint(project: Project, imported: { id: string; ref: MediaRef }[]): string | null {
+  if (resolveClips(project).length > 0) return null;
+  const first = imported.find((m) => (m.ref.info?.duration ?? 0) > 0);
+  if (first === undefined) return null;
+  return `The timeline is empty. Place the footage: aive cut rough ${first.id} 0-${formatTime(first.ref.info?.duration ?? 0)} --why "<why>"`;
 }
 
 /** What happened when one plugin's `import` hook ran for one media file. */
@@ -184,6 +195,7 @@ export const importCommand: CoreCommand = {
     const head = fresh.length === 0 ? `Nothing new to import${version === null ? "" : saved}.` : `Imported ${fresh.length} file${fresh.length === 1 ? "" : "s"}${saved}.`;
     const failed = hooks.filter((h) => !h.ok);
     const hookNote = failed.length === 0 ? [] : [`${failed.length} plugin step${failed.length === 1 ? "" : "s"} failed (see warnings above); the import itself is saved. Run \`aive import\` on the file again to retry.`];
-    return { data: { version, versions, warnings, manualEditVersion, imported: imported.map(describe), hooks }, text: [head, ...lines, ...hookNote].join("\n") };
+    const next = emptyTimelineHint(await readProject(dir), imported);
+    return { data: { version, versions, warnings, manualEditVersion, imported: imported.map(describe), hooks, next }, text: [head, ...lines, ...hookNote, ...(next === null ? [] : [next])].join("\n") };
   },
 };

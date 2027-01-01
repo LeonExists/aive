@@ -140,7 +140,7 @@ export interface AiveSdk {
     encodePng: typeof import("../compositor/png.ts").encodePngAsync;
   };
   /** Per-media analysis results, cached by media fingerprint under `.aive/vision/<media-id>/`. */
-  analysis: Pick<typeof import("./analysis.ts"), "readAnalysis" | "readLatestAnalysis" | "writeAnalysis" | "analysisDir" | "analysisStatus">;
+  analysis: Pick<typeof import("./analysis.ts"), "readAnalysis" | "readLatestAnalysis" | "writeAnalysis" | "deleteAnalysis" | "analysisDir" | "analysisStatus">;
 }
 
 /** What the `import` hook receives for each imported (or re-imported) media file. */

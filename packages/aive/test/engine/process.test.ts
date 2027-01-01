@@ -23,12 +23,29 @@ describe("runProcess", () => {
   test("onStdoutChunk delivers raw binary stdout (alone or together with onStdoutLine)", async () => {
     const chunks: Buffer[] = [];
     const lines: string[] = [];
-    await runProcess(node, ["-e", `process.stdout.write(Buffer.from([0, 255, 10, 128, 13, 7]))`], { onStdoutChunk: (c) => chunks.push(c) });
+    await runProcess(node, ["-e", `process.stdout.write(Buffer.from([0, 255, 10, 128, 13, 7]))`], { onStdoutChunk: (c) => void chunks.push(c) });
     assert.deepEqual([...Buffer.concat(chunks)], [0, 255, 10, 128, 13, 7]);
     chunks.length = 0;
-    await runProcess(node, ["-e", `process.stdout.write("a\\nb")`], { onStdoutChunk: (c) => chunks.push(c), onStdoutLine: (l) => lines.push(l) });
+    await runProcess(node, ["-e", `process.stdout.write("a\\nb")`], { onStdoutChunk: (c) => void chunks.push(c), onStdoutLine: (l) => lines.push(l) });
     assert.equal(Buffer.concat(chunks).toString(), "a\nb");
     assert.deepEqual(lines, ["a", "b"]);
+  });
+
+  test("a Promise returned from onStdoutChunk pauses stdout until it settles (backpressure)", async () => {
+    const seen: number[] = [];
+    let release: (() => void) | undefined;
+    const started = Date.now();
+    const run = runProcess(node, ["-e", `process.stdout.write("a"); setTimeout(() => process.stdout.write("b"), 50)`], {
+      onStdoutChunk: () => {
+        seen.push(Date.now() - started);
+        return seen.length === 1 ? new Promise<void>((resolve) => (release = resolve)) : undefined;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(seen.length, 1, "the second chunk waits while the first is pending");
+    release?.();
+    await run;
+    assert.equal(seen.length, 2);
   });
 
   test("skipInTail hides lines from the tail but not from onStderrLine; the tail is capped", async () => {
@@ -63,6 +80,12 @@ describe("runProcess", () => {
 });
 
 describe("runFfmpeg line callbacks", () => {
+  test("onStdoutChunk receives binary stdout from ffmpeg (rawvideo)", async () => {
+    let bytes = 0;
+    await runFfmpeg(["-f", "lavfi", "-i", "color=red:s=16x8:r=5:d=1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { onStdoutChunk: (c) => void (bytes += c.length) });
+    assert.equal(bytes, 16 * 8 * 4 * 5);
+  });
+
   test("onStdoutLine receives the lines ffmpeg prints on stdout", async () => {
     const lines: string[] = [];
     await runFfmpeg(["-version"], { onStderrLine: (l) => lines.push(l), onStdoutLine: (l) => lines.push(`out:${l}`) });

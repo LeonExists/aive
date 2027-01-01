@@ -4,7 +4,7 @@
  * while the media fingerprint and the producing parameters (model, thresholds…) still match,
  * so re-importing or re-indexing unchanged media is free. Times inside are SOURCE seconds.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { AiveError } from "./errors.ts";
 import { writeFileAtomic } from "./fsutil.ts";
@@ -114,6 +114,12 @@ export async function writeAnalysis(projectDir: string, mediaId: string, kind: A
   checkKind(kind);
   const full: AnalysisMeta = { kind, fingerprint: meta.fingerprint, params: meta.params ?? {}, producer: meta.producer, createdAt: new Date().toISOString() };
   await writeFileAtomic(path.join(analysisDir(projectDir, mediaId), `${kind}.json`), `${JSON.stringify({ meta: full, data })}\n`);
+}
+
+/** Removes a stored result (no error when there is none), e.g. before replacing files it refers to. */
+export async function deleteAnalysis(projectDir: string, mediaId: string, kind: AnalysisKind): Promise<void> {
+  checkKind(kind);
+  await rm(path.join(analysisDir(projectDir, mediaId), `${kind}.json`), { force: true });
 }
 
 /**

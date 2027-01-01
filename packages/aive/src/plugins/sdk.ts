@@ -5,7 +5,7 @@
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { analysisDir, analysisStatus, readAnalysis, readLatestAnalysis, writeAnalysis } from "../core/analysis.ts";
+import { analysisDir, analysisStatus, deleteAnalysis, readAnalysis, readLatestAnalysis, writeAnalysis } from "../core/analysis.ts";
 import { saveManualEdit } from "../core/describe-edit.ts";
 import { deleteRange, deleteRanges, move, nextClipId, pack, remove, roughCut, split, trim } from "../core/edit.ts";
 import { AiveError } from "../core/errors.ts";
@@ -100,6 +100,6 @@ export function createSdk(opts: SdkOptions): AiveSdk {
     process: { run: runProcess },
     tool: resolveTool,
     frames: { renderTimeline: renderFrames, renderSource: renderSourceFrames, sampleRange, contactSheets: renderContactSheets, encodePng: encodePngAsync },
-    analysis: { readAnalysis, readLatestAnalysis, writeAnalysis, analysisDir, analysisStatus },
+    analysis: { readAnalysis, readLatestAnalysis, writeAnalysis, deleteAnalysis, analysisDir, analysisStatus },
   });
 }

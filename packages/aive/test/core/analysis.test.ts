@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { analysisDir, analysisStatus, readAnalysis, readLatestAnalysis, writeAnalysis } from "../../src/core/analysis.ts";
+import { analysisDir, analysisStatus, deleteAnalysis, readAnalysis, readLatestAnalysis, writeAnalysis } from "../../src/core/analysis.ts";
 import { AiveError } from "../../src/core/errors.ts";
 import type { Project } from "../../src/core/types.ts";
 
@@ -94,6 +94,14 @@ describe("analysis store", () => {
     await assert.rejects(readAnalysis(dir, "m1", "transcript", meta), { code: "EISDIR" });
     await assert.rejects(readLatestAnalysis(dir, "m1", "transcript", "fp1"), { code: "EISDIR" });
     await assert.rejects(analysisStatus(dir, { aive: "1.0", output: { width: 1, height: 1, fps: 30 }, media: { m1: { path: "a" } }, tracks: [] } as unknown as Project, ["transcript"]), { code: "EISDIR" });
+  });
+
+  test("deleteAnalysis removes a result and is fine when there is none", async () => {
+    await writeAnalysis(dir, "m1", "thumbs", [1], { fingerprint: "fp1", producer: "t" });
+    assert.notEqual(await readAnalysis(dir, "m1", "thumbs", { fingerprint: "fp1" }), null);
+    await deleteAnalysis(dir, "m1", "thumbs");
+    assert.equal(await readAnalysis(dir, "m1", "thumbs", { fingerprint: "fp1" }), null);
+    await deleteAnalysis(dir, "m1", "thumbs");
   });
 
   test("analysisStatus reports fresh, stale and missing per media and kind", async () => {

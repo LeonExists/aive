@@ -23,8 +23,12 @@ export interface RunProcessOptions {
   env?: NodeJS.ProcessEnv;
   /** Called for every stdout line (split on \r or \n, empty lines skipped). stdout is only piped when this is set. */
   onStdoutLine?(line: string): void;
-  /** Called with every raw stdout chunk (binary-safe, e.g. rawvideo frames). Works together with `onStdoutLine`; stdout is piped when either is set. */
-  onStdoutChunk?(chunk: Buffer): void;
+  /**
+   * Called with every raw stdout chunk (binary-safe, e.g. rawvideo frames). Works together with `onStdoutLine`; stdout is
+   * piped when either is set. Backpressure: when it returns a Promise, the child's stdout is paused (so the child blocks on
+   * a full pipe) until that promise settles.
+   */
+  onStdoutChunk?(chunk: Buffer): void | Promise<void>;
   /** Called for every stderr line, before any tail filtering. */
   onStderrLine?(line: string): void;
   /** Lines for which this returns true are left out of `stderrTail` (e.g. ffmpeg's status lines). */
@@ -106,10 +110,26 @@ export function runProcess(bin: string, args: string[], opts: RunProcessOptions 
     });
     child.stderr?.on("data", (chunk: Buffer) => stderr.write(chunk));
     const stdout = lineSplitter((line) => opts.onStdoutLine?.(line));
-    child.stdout?.on("data", (chunk: Buffer) => {
-      opts.onStdoutChunk?.(chunk);
-      if (opts.onStdoutLine) stdout.write(chunk);
-    });
+    // stdout is read with read() rather than 'data' events: a 'data' listener cannot be paused reliably, while
+    // not reading makes the pipe fill up and the child block, which is the backpressure onStdoutChunk's Promise asks for.
+    const out = child.stdout;
+    if (out) {
+      let pumping = false;
+      const pump = async (): Promise<void> => {
+        if (pumping) return;
+        pumping = true;
+        try {
+          for (let chunk = out.read() as Buffer | null; chunk !== null; chunk = out.read() as Buffer | null) {
+            if (opts.onStdoutLine) stdout.write(chunk);
+            const pending = opts.onStdoutChunk?.(chunk);
+            if (pending instanceof Promise) await pending.catch(() => undefined);
+          }
+        } finally {
+          pumping = false;
+        }
+      };
+      out.on("readable", () => void pump());
+    }
 
     const stop = (why: "aborted" | "timeout"): void => {
       if (ending !== undefined) return;

@@ -37,8 +37,8 @@ export interface RunFfmpegOptions {
   onStderrLine?(line: string): void;
   /** Every stdout line. stdout is only piped when this is set (e.g. with `-f … pipe:1` text output). */
   onStdoutLine?(line: string): void;
-  /** Every raw stdout chunk, for binary output such as `-f rawvideo pipe:1`. stdout is only piped when this or `onStdoutLine` is set. */
-  onStdoutChunk?(chunk: Buffer): void;
+  /** Every raw stdout chunk, for binary output such as `-f rawvideo pipe:1`. stdout is only piped when this or `onStdoutLine` is set. A returned Promise pauses stdout until it settles (backpressure). */
+  onStdoutChunk?(chunk: Buffer): void | Promise<void>;
 }
 
 /** Parses the position (seconds) out of an ffmpeg status line such as `time=00:01:02.50`. */

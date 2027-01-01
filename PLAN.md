@@ -1,142 +1,66 @@
-# PLAN — Phase 1: Core engine + cut
+# PLAN — Phase 2: Vision + transcript
 
-Source of truth: SPEC.md. Conventions: docs/dev/conventions.md. Status and decisions: PROGRESS.md.
+Source of truth: SPEC.md (§3.5 vision system, §5.2 vision subagent, §11 settings, §15 Phase 2). Conventions: docs/dev/conventions.md. Status, models and decisions: PROGRESS.md. Phase 1 plan (done): docs/dev/phase1-plan.md.
 
-**Phase 1 done when (SPEC §15):** Claude can trim and reorder a 3-hour source into an MP4 via the JSON file and see frames of the result.
+**Phase 2 (SPEC §15):** Local Whisper with word timestamps, scene detection, contact-sheet grids, text timeline, vision subagent (index / zoom / verify), caching, **silence-filler** plugin.
+**Done when:** Claude can describe and cut a video by content ("remove the part where I look at my phone").
 
 ## Architecture decisions (orchestrator)
 
-- npm workspaces: `packages/aive` (tool) and `packages/claude-plugin` (skills; mostly empty in Phase 1).
-- TypeScript run **natively by Node 26** (type stripping), no build step; `tsc --noEmit` for type checks; tests with `node:test`.
-- Deps (installed once in T1): `ajv` (JSON Schema 2020-12), `semver`; dev: `typescript`, `@types/node`, `@types/semver`. Nothing else.
-- Shared contracts written by the orchestrator: `src/core/types.ts` (project model), `src/core/errors.ts` (`AiveError`), `src/core/plugin-api.ts` (plugin manifest + hooks).
-- Each module exposes a library API; the CLI (T11) is thin glue over it.
-- Every command supports `--json`. CLI output for humans is short.
+- **Whisper runtime: whisper.cpp** (SPEC §13 open question). Small, bundleable, GPU via Metal/CUDA/Vulkan, no Python. macOS has no prebuilt CLI, so the dev setup downloads a pinned CMake into `.dev/` and builds whisper.cpp from a pinned source tarball with the Apple toolchain already on the machine; Windows/Linux use pinned prebuilt release binaries. Models (ggml) live in `<AIVE_HOME>/models/whisper/`.
+- **Plugins, not core:** vision + transcript is the `vision-transcript` plugin and silence/filler cutting is the `silence-filler` plugin (SPEC §2). Core gets only reusable building blocks: the analysis store, contact sheets, tool lookup, edit ops.
+- **Plugin SDK:** plugins reach core only through `ctx.aive` (`AiveSdk` in `src/core/plugin-api.ts`) plus `import type`. No runtime imports of core files from plugins, so they work when installed outside the package.
+- **`import` hook:** after `aive import` saves a media entry, enabled plugins' `import` hooks run (the spec says the index happens "always, at import"). Resumable, abortable, skippable with `--no-hooks`; a failing hook doesn't undo the import.
+- **Analysis store** (`src/core/analysis.ts`): per media under `.aive/vision/<media-id>/<kind>.json` with `{ meta: { fingerprint, params, producer, createdAt }, data }`. A result is reused only while the fingerprint and params match. Times are SOURCE seconds. Shared types in `src/core/types.ts`: `Transcript`, `Shot`, `Silence`, `ContactSheet`.
+- **Index = data + images + text:** the CLI produces transcript, shots, contact sheets and a skeleton `timeline.md` (per shot: time range, transcript text, sheet/cell reference, empty description). The **vision subagent** looks at the sheets and writes descriptions back (`aive vision describe`). The main conversation only reads text.
+- **Two time spaces, always labelled:** source time (per media) and timeline time (edited result). Every command that prints times says which; `--json` carries both where relevant.
+- **Token budget:** image token cost ≈ width·height/750. Every vision command reports the estimated tokens and pages its output so one pass stays within `vision.tokenBudget`.
 
-## Module map and interfaces
+## Contracts (orchestrator-written, in the repo)
 
-All paths under `packages/aive/`. Signatures are the contract between tasks; the owner task may add helpers but must not change these without telling the orchestrator.
+- `src/core/types.ts` — `TranscriptWord`, `TranscriptSegment`, `Transcript`, `Shot`, `Silence`, `ContactSheet`.
+- `src/core/plugin-api.ts` — `AiveSdk` (`ctx.aive`), `PluginContext.signal`, `ImportHookMedia`, `AivePlugin.import`.
+- `src/core/analysis.ts` — `analysisDir`, `readAnalysis`, `writeAnalysis`, `analysisStatus` (stub, P2-T0).
+- `src/engine/tools.ts` — `resolveTool(name)` (stub, P2-T1).
+- `src/compositor/sheet.ts` — `renderContactSheets(frames, opts)` (stub, P2-T3).
+- `src/core/edit.ts` — edit ops (temporary re-export of the cut plugin's ops; P2-T0 moves the code here).
 
-```ts
-// src/core/paths.ts (T4)
-aiveHome(): string                                  // $AIVE_HOME or ~/.aive
-findProjectDir(start: string): string               // walks up to project.aive.json, throws PROJECT_NOT_FOUND
-projectPaths(dir: string): { file, styleMd, mdDir, changelog, media, renders, dot, proxies, normalized, versions, frames, renderCache, cursor, settings, tmp }
-
-// src/core/settings.ts (T4)
-interface SettingDef { key: string; type: "string"|"number"|"boolean"|"string[]"; default: unknown; explain: string; enum?: readonly string[]; min?: number; max?: number }
-CORE_SETTINGS: readonly SettingDef[]
-loadSettings(opts: { projectDir?: string; extraDefs?: readonly SettingDef[] }): Settings
-interface Settings { get(key): unknown; resolve(key): { value, source: "default"|"global"|"project", def: SettingDef }; all(): ResolvedSetting[] }
-setSetting(key, rawValue: string|unknown, opts: { scope: "global"|"project"; projectDir?: string; extraDefs? }): void
-explainSetting(key, opts): { key, explain, type, default, value, source }
-
-// src/core/project.ts (T2)
-readProject(dir): Promise<Project>                  // parse + migrate, no validation
-writeProject(dir, project): Promise<void>           // 2-space JSON, trailing newline, atomic write
-// src/core/schema/project.schema.json, src/core/validate.ts, src/core/migrate.ts (T2)
-interface PluginValidator { name: string; schema?: object; validate?(project: Project): Issue[] | Promise<Issue[]> }
-validateProject(doc: unknown, opts?: { plugins?: PluginValidator[] }): Promise<{ ok: boolean; errors: Issue[]; warnings: Issue[]; project?: Project }>
-migrate(doc: unknown): { doc: unknown; from: string; to: string; applied: string[] }
-
-// src/core/timeline.ts (T3) — pure functions, no I/O
-interface ResolvedClip { trackId; trackIndex; kind: "video"|"audio"; clip: Clip; mediaId; start; end; srcIn; srcOut }
-clipRange(clip, project): { srcIn; srcOut; start; end }
-resolveClips(project): ResolvedClip[]
-timelineDuration(project): Seconds
-activeAt(project, t): { video: ResolvedClip[] /* bottom→top */; audio: ResolvedClip[] }
-frameCount(duration, fps): number; frameTime(index, fps): Seconds; snapToFrame(t, fps): Seconds
-sourceTime(rc: ResolvedClip, t): Seconds
-// frame-exact API used by compositor/render (clip edges snapped with Math.round(t*fps)):
-clipFrames(rc, fps): { first: number; end: number }  // [first, end) output frame indices
-activeAtFrame(project, i, fps): { video: ResolvedClip[]; audio: ResolvedClip[] }
-sourceTimeAtFrame(rc, i, fps): Seconds              // srcIn + (i - first) / fps
-spans(project, fps, range?: { first; end }): Span[] // Span { first; end; video: ResolvedClip[] } maximal frame ranges with a constant active video set
-formatTime(t): string ("1:02:03.450"); parseTime("1:02:03.45" | "3723.45"): Seconds; parseRange("a-b")
-
-// src/engine/* (T6)
-resolveBinaries(): { ffmpeg; ffprobe }              // AIVE_FFMPEG/AIVE_FFPROBE → $AIVE_HOME/bin → PATH
-runFfmpeg(args, opts?: { onProgress?(sec), signal?, stdin? }): Promise<{ stderr }>
-probe(path): Promise<MediaInfo>
-fingerprint(path): Promise<string>
-detectEncoders(opts?): Promise<EncoderInfo[]>       // tested with a 1-frame encode, cached in $AIVE_HOME/cache
-pickEncoder(pref: "auto"|"nvenc"|"videotoolbox"|"qsv"|"cpu", codec: "h264"|"h265"): Promise<EncoderInfo>
-encoderArgs(enc, quality: "high"|"medium"|"draft"): string[]
-importMedia(projectDir, project, files, opts: { proxies: boolean; proxyHeight: number; copy?: boolean; onProgress? }): Promise<{ project: Project; imported: ImportedMedia[] }>
-  // assigns ids (m1, m2 …), probes, VFR→CFR into .aive/normalized, proxy into .aive/proxies; dedups by fingerprint; returns a new project (caller writes it)
-
-// src/compositor/* (T7)
-openVideoReader(src: { path; start; frames; fps; box: { width; height }; fit }): AsyncIterable<Buffer> (RGBA)
-readFrameAt(src…): Promise<Buffer>
-composite(layers: Layer[], out: { width; height; background }): Buffer   // RGBA, opacity + offset blit, fast path for one opaque full-frame layer
-encodePng(rgba, width, height): Buffer
-renderFrames(projectDir, project, times: Seconds[], opts: { outDir?; width? }): Promise<{ t; path }[]>
-
-// src/render/* (T8)
-renderProject(projectDir, project, opts: { range?: [a, b]; out?; encoder?; codec?; quality?; onProgress? }): Promise<{ output; duration; frames; encoder; segments: { total; reused } }>
-
-// src/core/versions.ts, changelog.ts, scaffold.ts (T9)
-saveVersion(dir, opts: { message; why?; source: "cli"|"auto" }): Promise<Version | null>   // null when unchanged
-listVersions(dir): Promise<Version[]>; currentVersion(dir): Promise<Version | null>
-undo(dir, steps = 1): Promise<Version>              // restores older content, records it as a new version
-appendChangelog(dir, entry: { version; what; why? }): Promise<void>; lastChangelogEntry(dir)
-newProject(parentDir, name, opts?: { width; height; fps }): Promise<string>
-
-// src/plugins/host.ts (T5)
-loadPlugins(opts?: { builtinDir?; userDir?; enabled?: readonly string[]; coreVersion?; projectDir?; reservedCommands? }): Promise<PluginHost>
-  // reads plugins.enabled itself (core settings, no extraDefs); afterwards load full settings with
-  // loadSettings({ projectDir, extraDefs: host.settingDefs() })
-interface PluginHost { plugins: PluginStatus[]; get(name); validators(): PluginValidator[]; commands(): CliCommand[]; settingDefs(): SettingDef[]; skills(); context(): PluginContext }
-enablePlugin(name, { scope, projectDir? }); disablePlugin(name, …); addPlugin(sourceDir)
-
-// src/preview/* (T12)
-startPreview(projectDir, opts: { port?; open?: boolean }): Promise<{ url; close() }>
-readCursor(projectDir): Promise<Cursor | null>
-```
+New core settings (P2-T0 adds them to `CORE_SETTINGS`, SPEC §11): `vision.baseFps` 0.1, `vision.zoomFps` 4 (1–10), `vision.cellWidth` 320, `vision.grid` "4x4", `vision.tokenBudget` 20000, `vision.sceneThreshold` 10 (scdet score 0–100), `transcript.enabled` true, `transcript.model` "base" (tiny, tiny.en, base, base.en, small, small.en, medium, medium.en, large-v3-turbo), `transcript.language` "auto", `transcript.chunkSeconds` 600.
 
 ## Tasks
 
-Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed). Models per CLAUDE.md, recorded in PROGRESS.md.
+Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed).
 
-### Wave 1
-- [x] **T1 Toolchain + monorepo scaffold** · Sonnet 5.5
-  - Out: `.node-version`, `scripts/{dev-setup,dev-clean}.sh`, `scripts/env.sh`, `scripts/fetch-binaries.mjs`, `.gitignore`, `DEV-FOOTPRINT.md`, root `package.json` (workspaces, scripts), `tsconfig.json`, `packages/aive/package.json` (+ `bin`), `packages/claude-plugin/package.json`, `packages/aive/test/helpers/media.ts` (tiny test-media generator).
-  - Done when: fresh clone → `scripts/dev-setup.sh` installs Node + ffmpeg/ffprobe into `.dev/` and runs `npm ci`; `source scripts/env.sh && npm test && npm run typecheck` pass; nothing is written outside the project (npm cache, temp); `scripts/dev-clean.sh` removes it all.
+### Wave A (parallel)
+- [ ] **P2-T0 Plugin SDK, import hook, analysis store, edit ops in core** · Sonnet 5.5
+  - Out: `src/plugins/sdk.ts` (builds `AiveSdk`), host passes `ctx.aive`/`ctx.signal`; `src/core/analysis.ts`; `src/core/edit.ts` (code moved from `plugins/cut/ops.ts`, cut uses `ctx.aive.edit`); CLI import runs `import` hooks (`--no-hooks`); new core settings; cut plugin ported to the SDK.
+  - Done when: a test scans every file under `packages/aive/plugins/` and fails on runtime imports of `../../src`; analysis store tested (fresh/stale/missing, atomic); import hook runs once per media, is skipped by `--no-hooks`, its failure is reported without undoing the import; all existing tests green.
+- [ ] **P2-T1 Whisper toolchain** · Sonnet 5.5
+  - Out: `scripts/fetch-binaries.mjs` (darwin: pinned CMake + whisper.cpp source build with Metal → `.dev/bin/whisper-cli`; win32/linux: pinned prebuilt), `scripts/fetch-models.mjs` (pinned ggml `tiny.en` and `base` into `.dev/aive-home/models/whisper/`), `src/engine/tools.ts`, env.sh `AIVE_WHISPER_CLI`, CI, DEV-FOOTPRINT, dev-clean coverage.
+  - Done when: `whisper-cli -m …/ggml-tiny.en.bin -f <wav> -ojf` produces word-level JSON locally; all downloads sha256-verified; CI gets whisper on all three OSes; nothing outside the project.
+- [ ] **P2-T3 Contact sheets + bitmap font** · Sonnet 4.6
+  - Out: `src/compositor/font.ts` (built-in bitmap font, no system fonts), `src/compositor/sheet.ts`, `aive frames --grid` (timeline and `--media`).
+  - Done when: sheets are deterministic, labels legible at 320-px cells (checked by looking at the PNG), token estimate reported; tests.
+- [ ] **P2-T8 Phase 2 fixture** · Sonnet 4.6
+  - Out: `scripts/make-fixtures.mjs` adds `talk-3m.mp4` plus `talk-3m.truth.json` (scene boundaries, spoken script with intended pauses and filler words, which scene shows a phone). Speech via the OS's built-in TTS (`say` / Windows SAPI / `espeak-ng` on CI Linux only); pictures drawn with ffmpeg filters.
+  - Done when: generated on this Mac; scene changes and pauses are where truth.json says.
 
-### Wave 2 (parallel)
-- [x] **T2 Schema, validator, migrations, project I/O** · Sonnet 5.5 · deps T1
-  - Out: `src/core/{project,validate,migrate}.ts`, `src/core/schema/project.schema.json`, tests.
-  - Done when: valid example from SPEC §3.2 passes; each error class (schema, unknown media ref, `out<=in`, out beyond media duration, overlapping clips on a track, duplicate ids, unknown plugin, plugin-schema error) gives an Issue with path/problem/fix; tests pass.
-- [x] **T3 Timeline model** · Sonnet 5.5 · deps T1
-  - Out: `src/core/timeline.ts`, tests. Done when: all functions above unit-tested incl. edge cases (gaps, layering, frame snapping, half-open ranges).
-- [x] **T4 Paths + settings** · Sonnet 4.6 · deps T1
-  - Out: `src/core/{paths,settings}.ts`, tests. Done when: default/global/project precedence, type coercion from strings, explain with source, unknown key error with hint, plugin `extraDefs` all tested.
-- [x] **T6 ffmpeg engine + import** · Sonnet 5.5 · deps T1
-  - Out: `src/engine/{ffmpeg,probe,fingerprint,encoders,import}.ts`, tests. Done when: probe of generated media; VFR detected and normalised to CFR; proxy generated at configured height; VideoToolbox detected on this Mac with CPU fallback; tests pass.
-- [x] **T9 Versions, changelog, project scaffold** · Sonnet 5.5 · deps T1
-  - Out: `src/core/{versions,changelog,scaffold}.ts`, tests. Done when: save (dedup unchanged), list, undo (non-destructive), changelog append/read, `newProject` creates SPEC §3.8 layout; tests pass.
+### Wave B (after T0, T1)
+- [ ] **P2-T2 Transcription** (plugin-internal, `plugins/vision-transcript/transcribe.ts`) · Sonnet 5.5
+  - Chunked (resumable, overlap-merged), abortable whisper.cpp run → `Transcript` in the analysis store; word timestamps; language detection; progress.
+- [ ] **P2-T4 Scene detection + frame scan** (`plugins/vision-transcript/scan.ts`) · Sonnet 5.5
+  - One low-res decode pass (proxy when present) → shots (`scdet`) + sampled thumbnails kept for sheets; cached.
 
-### Wave 3
-- [x] **T5 Plugin host** · Sonnet 5.5 · deps T2, T4
-  - Out: `src/plugins/host.ts`, tests with fixture plugins. Done when: discovery (built-in + user dir), core semver check with a clear reason, enable/disable via `plugins.enabled`, disabled plugins register nothing, plugin schema + settings loaded.
-- [x] **T7 Compositor v0 + frame rendering** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T3, T6
-  - Out: `src/compositor/{reader,composite,png,frames}.ts`, tests. Done when: frame at time t matches source frame at mapped source time; layering/opacity/offset/fit tested on synthetic buffers; PNGs deterministic (same bytes twice).
-- [x] **T13 CI, Windows first** · Sonnet 4.6 · deps T1
-  - Out: `.github/workflows/ci.yml`, Windows/Linux entries in `scripts/fetch-binaries.mjs`. Done when: workflow runs typecheck + tests on windows-latest, macos-latest, ubuntu-latest.
+### Wave C
+- [ ] **P2-T5 vision-transcript plugin** · Sonnet 5.5
+  - Commands `aive vision index|zoom|verify|describe|status|timeline`, `aive transcript [<media>|--timeline] [--range a-b] [--search "…"]`; import hook = index; `timeline.md`; token budget and paging; skill.
+- [ ] **P2-T6 silence-filler plugin** · Sonnet 5.5
+  - `aive silence detect|cut [--min s] [--pad s] [--fillers] [--dry-run] --why`, timeline-aware ripple deletes through `ctx.aive.edit`; skill.
 
-### Wave 4 (parallel)
-- [x] **T8 Render pipeline** · Sonnet 5.5 (+ sol 6.2 second opinion) · deps T7
-  - Out: `src/render/{render,segments,audio}.ts`, tests. Done when: trimmed + reordered render has correct duration (±1 frame) and content; audio follows cuts; resumable (second run reuses segments); `--range` works; GPU encoder used when available.
-- [x] **T10 cut plugin** · Sonnet 5.5 · deps T3, T5, T9
-  - Out: `plugins/cut/{aive-plugin.json,schema.json,settings.json,index.ts,ops.ts}`, `plugins/cut/skills/cut/SKILL.md`, tests. Done when: trim, split, delete range (ripple), move/reorder, rough cut, pack are pure + tested; CLI subcommands save a version and changelog entry.
-- [x] **T12 Preview server** · Sonnet 5.5 · deps T3, T9
-  - Out: `src/preview/{server,cursor}.ts`, `src/preview/client/{index.html,app.js,style.css}`, tests. Done when: serves client + project API + media with Range; SSE reload on project/md change; timeline click writes `.aive/cursor.json`; shows version + last changelog entry.
-
-### Wave 5
-- [x] **T11 CLI** · Sonnet 5.5 · deps all above
-  - Out: `src/cli/{main,args,output}.ts`, `src/cli/commands/*.ts`, `bin/aive.mjs`, tests. Commands: new, import, validate, save, history, undo, render, frames, preview, cursor, settings get|set|explain|list, plugins list|enable|disable, doctor, help; plugin commands. All with `--json`.
-
-### Wave 6
-- [x] **T14 Acceptance: 3-hour source end to end** · Sonnet 5.5 · deps T11
-  - Out: `scripts/make-fixtures.mjs` (3-hour test source in `.dev/fixtures`), `packages/aive/test/e2e/phase1.e2e.test.ts`, README quickstart, `packages/claude-plugin/skills/edit-video/SKILL.md` (Phase 1 subset). Done when: the Phase 1 "done when" passes on this Mac.
-- [x] **Phase review** · Opus 5.5 (spec compliance) + sol 6.2 (compositor/renderer second opinion)
+### Wave D
+- [ ] **P2-T7 Vision subagent + Claude plugin manifest + skills** · Sonnet 5.5
+  - `packages/claude-plugin/.claude-plugin/plugin.json`, `agents/vision/vision.md`, updated edit-video skill (index → describe → cut by content → verify).
+- [ ] **P2-T9 Acceptance e2e + CI** · Sonnet 5.5
+  - Pipeline e2e on the fixture (transcript words at the right times, shots at the known cuts, silences found, transcript search → cut → verify frames). Whisper in CI.
+- [ ] **P2-T10 Content acceptance ("remove the part where I look at my phone")** · Opus 5.5 acting as Claude with the vision subagent, docs only.
+- [ ] **Phase review** · Opus 5.5

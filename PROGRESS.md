@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-Phase 1 in progress. **Phase 1 complete.** 553 unit tests + 3-hour e2e acceptance pass; CI green on Windows/macOS/Linux, e2e also on Windows. Waiting for the go-ahead for Phase 2.
+**Phase 1 complete** (553 unit tests + 3-hour e2e; CI green on Windows/macOS/Linux). **Phase 2 in progress** — plan in PLAN.md; Phase 1 plan archived in docs/dev/phase1-plan.md.
 
 ## How to resume
 
@@ -12,6 +12,8 @@ Phase 1 in progress. **Phase 1 complete.** 553 unit tests + 3-hour e2e acceptanc
 2. Look at PLAN.md for the next unchecked task; per-task models are below.
 
 ## Tasks and models
+
+### Phase 1
 
 | Task | Worker model | Reviewer model | Result |
 |---|---|---|---|
@@ -30,6 +32,11 @@ Phase 1 in progress. **Phase 1 complete.** 553 unit tests + 3-hour e2e acceptanc
 | T14a Fixtures, README, edit-video skill | Sonnet 4.6 (worker-sonnet46) | orchestrator | committed |
 | T14b Acceptance e2e (3-hour source) | Sonnet 5.5 (worker-sonnet55) | checked by sol during T8 review | passes: exact frame IDs at every cut, audio follows cuts, committed |
 | Phase review | Opus 5.5 (reviewer-opus55) | — | Phase 1 done: YES; 4 friction fixes + should-fixes applied (Sonnet 5.5 code, Sonnet 4.6 docs/CI) |
+
+### Phase 2
+
+| Task | Worker model | Reviewer model | Result |
+|---|---|---|---|
 
 ## How subagents get their model
 
@@ -63,6 +70,11 @@ Phase 1 in progress. **Phase 1 complete.** 553 unit tests + 3-hour e2e acceptanc
 - **Scope deferred to later phases (by design):** no rotation/crop transforms (Phase 3 with zoom-pan); no audio extraction for Whisper at import (Phase 2); scalar clip `volume` only, no automation (Phase 3); only the `cli` and `validate` plugin hooks are implemented, other declared hooks are ignored; aspect comes from `output.width/height` (9:16 works, e.g. 1080×1920), `--preset` is ignored with a warning (Phase 4); no `vision`/`transcript`/`audio` settings groups yet; built-in plugins live in the package, user plugins in `AIVE_HOME/plugins`; no AMD AMF/VAAPI encoders; NVENC/QSV untested (no such hardware here or on CI).
 - **Windows development** happens through CI for now (dev scripts are bash); CI runs unit tests on Windows/macOS/Linux and the 3-hour e2e on Windows.
 - **Housekeeping slip, fixed:** early agents ran npm once without `env.sh` (two logs in `~/.npm/_logs`) and wrote one scratch file to `/tmp`; all three were deleted, and a root `.npmrc` now keeps npm's cache and logs in `.dev/` even without `env.sh`.
+
+## Phase 2 decisions
+
+- **Whisper runtime: whisper.cpp.** Built from a pinned source tarball with a project-local CMake on macOS (Metal); pinned prebuilt binaries on Windows/Linux. Models in `<AIVE_HOME>/models/whisper/`.
+- **Vision and transcript are the `vision-transcript` plugin; silence cutting is `silence-filler`** (SPEC §2 plugin list). Core only gets reusable pieces (analysis store, contact sheets, tool lookup, edit ops) and a plugin SDK (`ctx.aive`).
 
 ## Notes for Phase 2+ (from the Phase 1 review, most expensive first)
 

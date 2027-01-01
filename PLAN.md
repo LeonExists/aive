@@ -32,35 +32,35 @@ New core settings (P2-T0 adds them to `CORE_SETTINGS`, SPEC §11): `vision.baseF
 Legend: `[ ]` todo, `[~]` in progress, `[x]` done (reviewed + committed).
 
 ### Wave A (parallel)
-- [ ] **P2-T0 Plugin SDK, import hook, analysis store, edit ops in core** · Sonnet 5.5
+- [x] **P2-T0 Plugin SDK, import hook, analysis store, edit ops in core** · Sonnet 5.5
   - Out: `src/plugins/sdk.ts` (builds `AiveSdk`), host passes `ctx.aive`/`ctx.signal`; `src/core/analysis.ts`; `src/core/edit.ts` (code moved from `plugins/cut/ops.ts`, cut uses `ctx.aive.edit`); CLI import runs `import` hooks (`--no-hooks`); new core settings; cut plugin ported to the SDK.
   - Done when: a test scans every file under `packages/aive/plugins/` and fails on runtime imports of `../../src`; analysis store tested (fresh/stale/missing, atomic); import hook runs once per media, is skipped by `--no-hooks`, its failure is reported without undoing the import; all existing tests green.
-- [ ] **P2-T1 Whisper toolchain** · Sonnet 5.5
+- [x] **P2-T1 Whisper toolchain** · Sonnet 5.5
   - Out: `scripts/fetch-binaries.mjs` (darwin: pinned CMake + whisper.cpp source build with Metal → `.dev/bin/whisper-cli`; win32/linux: pinned prebuilt), `scripts/fetch-models.mjs` (pinned ggml `tiny.en` and `base` into `.dev/aive-home/models/whisper/`), `src/engine/tools.ts`, env.sh `AIVE_WHISPER_CLI`, CI, DEV-FOOTPRINT, dev-clean coverage.
   - Done when: `whisper-cli -m …/ggml-tiny.en.bin -f <wav> -ojf` produces word-level JSON locally; all downloads sha256-verified; CI gets whisper on all three OSes; nothing outside the project.
-- [ ] **P2-T3 Contact sheets + bitmap font** · Sonnet 4.6
+- [x] **P2-T3 Contact sheets + bitmap font** · Sonnet 4.6
   - Out: `src/compositor/font.ts` (built-in bitmap font, no system fonts), `src/compositor/sheet.ts`, `aive frames --grid` (timeline and `--media`).
   - Done when: sheets are deterministic, labels legible at 320-px cells (checked by looking at the PNG), token estimate reported; tests.
-- [ ] **P2-T8 Phase 2 fixture** · Sonnet 4.6
+- [x] **P2-T8 Phase 2 fixture** · Sonnet 4.6
   - Out: `scripts/make-fixtures.mjs` adds `talk-3m.mp4` plus `talk-3m.truth.json` (scene boundaries, spoken script with intended pauses and filler words, which scene shows a phone). Speech via the OS's built-in TTS (`say` / Windows SAPI / `espeak-ng` on CI Linux only); pictures drawn with ffmpeg filters.
   - Done when: generated on this Mac; scene changes and pauses are where truth.json says.
 
 ### Wave B (after T0, T1)
-- [ ] **P2-T2 Transcription** (plugin-internal, `plugins/vision-transcript/transcribe.ts`) · Sonnet 5.5
+- [x] **P2-T2 Transcription** (plugin-internal, `plugins/vision-transcript/transcribe.ts`) · Sonnet 5.5
   - Chunked (resumable, overlap-merged), abortable whisper.cpp run → `Transcript` in the analysis store; word timestamps; language detection; progress.
-- [ ] **P2-T4 Scene detection + frame scan** (`plugins/vision-transcript/scan.ts`) · Sonnet 5.5
+- [x] **P2-T4 Scene detection + frame scan** (`plugins/vision-transcript/scan.ts`) · Sonnet 5.5
   - One low-res decode pass (proxy when present) → shots (`scdet`) + sampled thumbnails kept for sheets; cached.
 
 ### Wave C
-- [ ] **P2-T5 vision-transcript plugin** · Sonnet 5.5
+- [x] **P2-T5 vision-transcript plugin** (split into T5a index/describe/timeline.md and T5b zoom/verify/find/transcript) · Sonnet 5.5
   - Commands `aive vision index|zoom|verify|describe|status|timeline`, `aive transcript [<media>|--timeline] [--range a-b] [--search "…"]`; import hook = index; `timeline.md`; token budget and paging; skill.
-- [ ] **P2-T6 silence-filler plugin** · Sonnet 5.5
+- [x] **P2-T6 silence-filler plugin** · Sonnet 5.5
   - `aive silence detect|cut [--min s] [--pad s] [--fillers] [--dry-run] --why`, timeline-aware ripple deletes through `ctx.aive.edit`; skill.
 
 ### Wave D
-- [ ] **P2-T7 Vision subagent + Claude plugin manifest + skills** · Sonnet 5.5
+- [x] **P2-T7 Vision subagent + Claude plugin manifest + skills** · Sonnet 5.5
   - `packages/claude-plugin/.claude-plugin/plugin.json`, `agents/vision/vision.md`, updated edit-video skill (index → describe → cut by content → verify).
-- [ ] **P2-T9 Acceptance e2e + CI** · Sonnet 5.5
+- [x] **P2-T9 Acceptance e2e + CI** · Sonnet 5.5
   - Pipeline e2e on the fixture (transcript words at the right times, shots at the known cuts, silences found, transcript search → cut → verify frames). Whisper in CI.
-- [ ] **P2-T10 Content acceptance ("remove the part where I look at my phone")** · Opus 5.5 acting as Claude with the vision subagent, docs only.
-- [ ] **Phase review** · Opus 5.5
+- [x] **P2-T10 Content acceptance ("remove the part where I look at my phone")** · Opus 5.5 acting as Claude with the vision subagent, docs only.
+- [~] **Phase review** (verdict YES; closing fixes in progress) · Opus 5.5

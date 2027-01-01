@@ -4,7 +4,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 
 ## Status
 
-**Phase 1 complete** (553 unit tests + 3-hour e2e; CI green on Windows/macOS/Linux). **Phase 2 in progress** — plan in PLAN.md; Phase 1 plan archived in docs/dev/phase1-plan.md.
+**Phase 1 complete** (553 unit tests + 3-hour e2e; CI green on Windows/macOS/Linux). **Phase 2: done-when met** (Opus review: YES — Claude found and cleanly cut the phone scene from the docs alone). Closing fixes in progress, then the VideoToolbox frame-count issue.
 
 ## How to resume
 
@@ -46,7 +46,11 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 | P2-T4 Scene detection + frame scan | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | PASS + fixes (flash handling, backpressure), committed |
 | P2-T6 silence-filler plugin | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) + orchestrator re-check | FAIL (German "er", fillers cut into neighbours) → fixed, committed |
 | CI fixes (Linux ffmpeg pins, Windows paths, fixture font) | orchestrator | CI | committed |
-| P2-T5a vision index, describe, timeline.md, import hook | Sonnet 5.5 (worker-sonnet55) | | in progress (single agent, thermal budget) |
+| P2-T5a vision index, describe, timeline.md, import hook | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL (audio-only, thumbnail times, merged descriptions) → fixed, committed |
+| P2-T5b zoom, verify, find, transcript search | Sonnet 5.5 (worker-sonnet55) | Sonnet 5.5 (reviewer-sonnet55) | FAIL (cut left one frame: reader tolerance vs ms project times) → fixed in core, committed |
+| P2-T7 Vision subagent + Claude plugin | Sonnet 5.5 (worker-sonnet55) | exercised by P2-T10 | committed; `claude plugin validate` passes |
+| P2-T9 Phase 2 acceptance e2e | Sonnet 5.5 (worker-sonnet55) | CI (Windows found 2 voice-dependent issues) | committed |
+| P2-T10 + Phase review | Opus 5.5 (reviewer-opus55) | — | Phase 2 done: YES; ~4,100 image tokens for the whole task; closing fixes dispatched |
 
 ## How subagents get their model
 
@@ -77,7 +81,7 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 - **Zoom limit:** a layer's decoding intermediate is capped at 4× the output frame area; beyond that the transform is rejected.
 - **Render cache:** segments are content-keyed (pixels, encoder args incl. threads, media identity) under `.aive/render-cache`; video segments are kept, audio PCM parts are deleted after a successful render (the AAC is kept). Nothing evicts video segments yet — archive (Phase 5) will.
 - **Encoder fallback** happens only for `render.encoder = auto`; an explicit encoder that fails is an error. A failed hardware encoder is remembered for 7 days.
-- **Scope deferred to later phases (by design):** no rotation/crop transforms (Phase 3 with zoom-pan); no audio extraction for Whisper at import (Phase 2); scalar clip `volume` only, no automation (Phase 3); only the `cli` and `validate` plugin hooks are implemented, other declared hooks are ignored; aspect comes from `output.width/height` (9:16 works, e.g. 1080×1920), `--preset` is ignored with a warning (Phase 4); no `vision`/`transcript`/`audio` settings groups yet; built-in plugins live in the package, user plugins in `AIVE_HOME/plugins`; no AMD AMF/VAAPI encoders; NVENC/QSV untested (no such hardware here or on CI).
+- **Scope deferred to later phases (by design):** no rotation/crop transforms (Phase 3 with zoom-pan); scalar clip `volume` only, no automation (Phase 3); the `cli`, `validate` and `import` plugin hooks are implemented, `render.frame`/`render.audio`/`analyze`/`export`/`preview` come with the plugins that need them; aspect comes from `output.width/height` (9:16 works, e.g. 1080×1920), `--preset` is ignored with a warning (Phase 4); no `vision`/`transcript`/`audio` settings groups yet; built-in plugins live in the package, user plugins in `AIVE_HOME/plugins`; no AMD AMF/VAAPI encoders; NVENC/QSV untested (no such hardware here or on CI).
 - **Windows development** happens through CI for now (dev scripts are bash); CI runs unit tests on Windows/macOS/Linux and the 3-hour e2e on Windows.
 - **Housekeeping slip, fixed:** early agents ran npm once without `env.sh` (two logs in `~/.npm/_logs`) and wrote one scratch file to `/tmp`; all three were deleted, and a root `.npmrc` now keeps npm's cache and logs in `.dev/` even without `env.sh`.
 
@@ -99,3 +103,18 @@ Short log so work can resume after a break. Plan and checklist: PLAN.md.
 6. **Plugin settings:** `plugins.enabled` is a whole list, so a project-scope disable snapshots it; store per-plugin on/off deltas. Add a plugin-block `migrate` hook keyed on plugin version.
 7. **Archive/installer:** tag each `projectPaths` entry as regenerable or kept (one table for archive, restore and the project `.gitignore`); add render-cache eviction (LRU/keep-last-N); Node won't strip types under `node_modules`, so the installer must lay out `src/*.ts` outside it or add a build step.
 8. **Validator:** run semantic checks even when some schema errors exist, to save Claude round trips.
+- **Vision subagent file:** Claude Code expects `agents/*.md`, so it lives at `packages/claude-plugin/agents/vision.md` (SPEC §3.7 shows `agents/vision/`).
+- **Analysis cache scope:** results are keyed by a sampled fingerprint (size + 3×1 MiB) but stored per project and media id, so re-import is free while a second project re-analyses. A fingerprint-keyed shared store is planned (see notes).
+- **Project times are millisecond-precise, so the reader's frame-selection tolerance is 0.5 ms on every clock** (found when a cut at 95.033 left one frame).
+
+## Notes for Phase 3+ (from the Phase 2 review, most expensive first)
+
+1. **SDK signatures** are `typeof import(core)`: core signature changes silently break plugins. Write them out explicitly, snapshot-test the SDK surface, and design the `render.frame` / `render.audio` hook contracts before zoom-pan, audio and captions.
+2. **Analysis store keyed by fingerprint** (`.aive/analysis/<fp>/` or `AIVE_HOME/cache/analysis/<fp>`) for the library/labelling plugin and archive.
+3. **Structured descriptions:** optional `subjects: [{ label, box }]`, `onScreenText`, `tags` (reframe subject tracking, follow-a-region zooms, thumbnails, B-roll finder).
+4. **Long single-shot footage:** a 3-hour one-take talk ≈ 70 index sheets ≈ 90k image tokens and a 35–40k-token `vision show`; split long shots into ≤ 60 s text segments, page show/timeline by budget, skip near-identical thumbnails, describe sub-shot ranges.
+5. **One shared 16 kHz WAV per media** in the analysis store (silence, transcript, loudness, beats) instead of several decodes at import.
+6. **Timeline-time transcript** helper into core/SDK (captions need it).
+7. **Audio checks in verify** (clicks/clipped words at cuts) with the audio plugin.
+8. **GPU build naming** generic (CUDA/Vulkan on Windows/Linux) for the installer.
+9. Error codes: unify `*_BAD_*` → `*_INVALID` and the four `*_ABORTED` codes.

@@ -203,6 +203,9 @@ function sourceFiles(dir: string): string[] {
 
 /** Boundary violations of one file's text, as readable lines. */
 export function fileViolations(file: string, text: string, pluginsRoot: string): string[] {
+  // Resolve both so drive letters match on Windows (path.resolve adds the current drive).
+  pluginsRoot = path.resolve(pluginsRoot);
+  file = path.resolve(file);
   const pluginDir = path.resolve(pluginsRoot, path.relative(pluginsRoot, file).split(path.sep)[0]!);
   const root = path.dirname(file) === pluginsRoot ? pluginsRoot : pluginDir;
   return findImports(text).flatMap((f) => {

@@ -124,11 +124,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Cache fixture videos; regenerate only when the fixture script changes.
+      # Cache fixture videos (long-3h, short-20s and the talk with its truth file); regenerate only when a fixture script changes.
       - uses: actions/cache@v4
         with:
           path: .dev/fixtures
-          key: fixtures-${{ hashFiles('scripts/make-fixtures.mjs') }}
+          key: fixtures-${{ hashFiles('scripts/make-fixtures.mjs', 'scripts/fixtures/**') }}
 
       - name: Make fixtures
         run: node scripts/make-fixtures.mjs
